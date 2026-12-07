@@ -1,3 +1,5 @@
+import { Theme } from "theme.slint";
+
 export component WaveformView inherits Rectangle {
     in property <image> waveform-image;
     in property <float> progress: 0.0;
@@ -21,7 +23,7 @@ export component WaveformView inherits Rectangle {
         opacity: 0.6 + 0.4 * sin(360deg * mod(animation-tick() / 1ms, 3000) / 3000);
 
         for i in floor(root.width / 4px): bar := Rectangle {
-            property <color> colour: (i * 4px) < root.width * clamp(root.progress, 0.0, 1.0) ? #73c6ec : #555;
+            property <color> colour: (i * 4px) < root.width * clamp(root.progress, 0.0, 1.0) ? Theme.gold : #ffffff30;
             x: i * 4px;
             width: 3px;
 
@@ -46,7 +48,7 @@ export component WaveformView inherits Rectangle {
         width: root.width;
         height: root.height;
         source: root.waveform-image;
-        colorize: #555;
+        colorize: #ffffff30;
         image-fit: fill;
         image-rendering: pixelated;
     }
@@ -66,7 +68,7 @@ export component WaveformView inherits Rectangle {
             width: root.width;
             height: root.height;
             source: root.waveform-image;
-            colorize: #888;
+            colorize: #ffffff66;
             image-fit: fill;
             image-rendering: pixelated;
         }
@@ -85,7 +87,7 @@ export component WaveformView inherits Rectangle {
             width: root.width;
             height: root.height;
             source: root.waveform-image;
-            colorize: #888;
+            colorize: #ffffff66;
             image-fit: fill;
             image-rendering: pixelated;
         }
@@ -107,7 +109,7 @@ export component WaveformView inherits Rectangle {
             width: root.width;
             height: root.height;
             source: root.waveform-image;
-            colorize: #73c6ec;
+            colorize: Theme.gold;
             image-fit: fill;
             image-rendering: pixelated;
         }
@@ -119,7 +121,7 @@ export component WaveformView inherits Rectangle {
         y: 0;
         width: 2px;
         height: root.height;
-        background: white;
+        background: Theme.text-primary;
         opacity: 0.9;
     }
 

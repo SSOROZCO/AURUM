@@ -29,3 +29,47 @@ pub fn meta_to_track_entry(meta: &TrackMeta) -> TrackEntry {
         path: SharedString::from(meta.path.to_string_lossy().as_ref()),
     }
 }
+
+/// Badge labels derived from data the backend already has (file extension and
+/// the cached symphonia metadata). Returns empty strings when a value is unknown.
+pub fn tech_labels(path: &str, meta: Option<&TrackMeta>) -> (String, String, String) {
+    let format = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_uppercase())
+        .unwrap_or_default();
+    let (rate, channels) = match meta {
+        Some(m) => {
+            let hz = m.sample_rate as f64 / 1000.0;
+            let rate = if m.sample_rate % 1000 == 0 {
+                format!("{} kHz", m.sample_rate / 1000)
+            } else {
+                format!("{:.1} kHz", hz)
+            };
+            let channels = match m.channels {
+                1 => "Mono".to_string(),
+                2 => "Stereo".to_string(),
+                n => format!("{n} ch"),
+            };
+            (rate, channels)
+        }
+        None => (String::new(), String::new()),
+    };
+    (format, rate, channels)
+}
+
+/// "N tracks · H:MM:SS" summary for the queue header.
+pub fn queue_summary(count: usize, total_secs: f64) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    let total = total_secs as u64;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    let dur = if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    };
+    let noun = if count == 1 { "track" } else { "tracks" };
+    format!("{count} {noun} · {dur}")
+}

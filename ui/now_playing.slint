@@ -1,0 +1,215 @@
+import { Theme } from "theme.slint";
+import { Badge, EqBars } from "controls.slint";
+import { WaveformView } from "waveform.slint";
+import { NowPlaying, PlayState, TrackListState } from "globals.slint";
+
+// Centre column: big cover (with reflection) + track info + real file badges.
+// Fields the backend does not have (album, genre, year, bit depth, quote,
+// BIT-PERFECT, DAC) are intentionally not shown. See README_AURUM.md.
+export component NowPlayingView inherits Rectangle {
+    callback load-folder();
+    // Space kept free at the bottom for the floating PlayerBar.
+    in property <length> bottom-reserve: 160px;
+    out property <length> waveform-width: waveform-view.width;
+
+    property <bool> has-track: NowPlaying.title != "";
+    property <bool> is-empty: !root.has-track && TrackListState.tracks.length == 0;
+    property <bool> show-reflection: root.height > 640px && NowPlaying.cover-art.width > 0;
+    property <length> cover-size: clamp(
+        min(root.width - 80px - 36px - 240px, root.height - root.bottom-reserve - 70px),
+        200px, 400px);
+
+    property <length> info-width: clamp(root.width - 80px - 36px - root.cover-size, 200px, 560px);
+    property <length> content-x: (root.width - root.cover-size - 36px - root.info-width) / 2;
+    property <length> content-height: max(0px, root.height - 16px - root.bottom-reserve);
+
+    Rectangle {
+        opacity: root.is-empty ? 0.0 : 1.0;
+
+        // ---- Cover + reflection ----
+        VerticalLayout {
+            x: root.content-x;
+            y: 16px;
+            width: root.cover-size;
+            height: root.content-height;
+            alignment: center;
+            spacing: 0px;
+
+            Rectangle {
+                height: root.cover-size;
+                border-radius: Theme.radius-cover;
+                background: Theme.bg-elevated;
+                drop-shadow-blur: 48px;
+                drop-shadow-color: #000000cc;
+                drop-shadow-offset-y: 20px;
+
+                Rectangle {
+                    border-radius: Theme.radius-cover;
+                    clip: true;
+
+                    if NowPlaying.cover-art.width > 0: Image {
+                        width: 100%;
+                        height: 100%;
+                        source: NowPlaying.cover-art;
+                        image-fit: cover;
+                    }
+                    if NowPlaying.cover-art.width == 0: Text {
+                        text: "♪";
+                        color: Theme.text-muted;
+                        font-size: root.cover-size * 0.3;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    border-radius: Theme.radius-cover;
+                    border-width: 1px;
+                    border-color: Theme.cover-border;
+                }
+            }
+
+            Rectangle {
+                height: root.show-reflection ? 56px : 0px;
+                clip: true;
+                visible: root.show-reflection;
+
+                Image {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: root.cover-size;
+                    source: NowPlaying.cover-art;
+                    image-fit: cover;
+                    transform-scale-y: -1;
+                    opacity: 0.35;
+                }
+                Rectangle {
+                    background: @linear-gradient(180deg, #0a0a0b00 0%, #0a0a0bff 100%);
+                }
+            }
+        }
+
+        // ---- Info ----
+        VerticalLayout {
+            x: root.content-x + root.cover-size + 36px;
+            y: 16px;
+            width: root.info-width;
+            height: root.content-height;
+            alignment: center;
+            spacing: 10px;
+
+            Text {
+                text: NowPlaying.artist.to-uppercase();
+                color: Theme.text-secondary;
+                font-size: 12px;
+                letter-spacing: 2px;
+                overflow: elide;
+            }
+            Text {
+                text: NowPlaying.title;
+                color: Theme.text-primary;
+                font-size: 24px;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.line;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                visible: root.has-track;
+                EqBars {
+                    height: 14px;
+                    playing: PlayState.is-playing;
+                }
+                Text {
+                    horizontal-stretch: 0;
+                    text: PlayState.is-playing ? "Now playing" : "Paused";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                if NowPlaying.format-text != "": Badge { text: NowPlaying.format-text; }
+                if NowPlaying.sample-rate-text != "": Badge { text: NowPlaying.sample-rate-text; }
+                if NowPlaying.channels-text != "": Badge { text: NowPlaying.channels-text; }
+            }
+
+            Rectangle {
+                height: 80px;
+
+                waveform-view := WaveformView {
+                    visible: root.has-track;
+                    x: 0;
+                    y: 0;
+                    // Snap to a whole number of 4px bar steps so bars and gaps
+                    // map evenly onto the image (same rule as the original).
+                    width: floor(parent.width / 4px) * 4px;
+                    height: parent.height;
+                    waveform-image: NowPlaying.waveform-image;
+                    loading: NowPlaying.waveform-loading;
+                    progress: NowPlaying.progress;
+                    seek(p) => { PlayState.seek(p); }
+                }
+            }
+
+            if !root.has-track && TrackListState.tracks.length > 0: Text {
+                text: "Elegí un track de la cola";
+                color: Theme.text-muted;
+                font-size: 13px;
+            }
+        }
+    }
+
+    // ---- Empty state: no folder / no tracks ----
+    if root.is-empty: VerticalLayout {
+        alignment: center;
+        spacing: 16px;
+        padding-bottom: root.bottom-reserve - 40px;
+
+        Text {
+            text: "Abrí una carpeta con música";
+            color: Theme.text-primary;
+            font-size: 20px;
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 148px;
+                height: 40px;
+                border-radius: 20px;
+                border-width: 1px;
+                border-color: Theme.gold;
+                background: open-ta.pressed ? Theme.gold-pressed : (open-ta.has-hover ? Theme.gold-dim : Theme.gold-dim-strong);
+                Text {
+                    text: "Open Folder";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    letter-spacing: 0.8px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                open-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.load-folder(); }
+                }
+            }
+        }
+        Text {
+            text: "Ctrl+O";
+            color: Theme.text-muted;
+            font-size: 11px;
+            horizontal-alignment: center;
+        }
+    }
+}

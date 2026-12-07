@@ -20,6 +20,10 @@ export global NowPlaying {
     in property <float> progress;
     in property <string> current-time-text: "0:00";
     in property <string> total-time-text: "0:00";
+    // Real file facts for the badges; empty string = unknown, badge hidden.
+    in property <string> format-text;
+    in property <string> sample-rate-text;
+    in property <string> channels-text;
 }
 
 export global PlayState {
@@ -38,6 +42,8 @@ export global TrackListState {
     in property <[TrackEntry]> tracks;
     in property <bool> loading;
     in property <string> loading-text;
+    // "N tracks · H:MM:SS" for the queue header (empty when no tracks).
+    in property <string> summary-text;
     in-out property <int> sort-column: 0;
     in-out property <bool> sort-ascending: true;
     in-out property <bool> shuffle-enabled: false;

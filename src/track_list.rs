@@ -204,7 +204,20 @@ impl TrackListController {
             (self.sorted_model_reset)();
         }
         (self.filtered_model_reset)();
+        self.update_summary();
         self.scroll_to_current();
+    }
+
+    /// Queue header text ("N tracks · H:MM:SS") for the visible tracks.
+    fn update_summary(&self) {
+        let count = self.filtered_model.row_count();
+        let total: f64 = (0..count)
+            .filter_map(|i| self.filtered_model.row_data(i))
+            .map(|e| e.duration_secs as f64)
+            .sum();
+        self.window()
+            .global::<TrackListState>()
+            .set_summary_text(SharedString::from(crate::utils::queue_summary(count, total)));
     }
 
     /// Scroll the list so the now-playing track is centred, if it's visible.

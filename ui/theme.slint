@@ -1,0 +1,37 @@
+// AURUM design tokens (AURUM_SPEC §2.2). Single source of truth for colour,
+// type scale and radii. Warm, muted gold on near-black; no saturated colours.
+export global Theme {
+    // Surfaces
+    out property <color> bg-base: #0A0A0B;
+    out property <color> bg-panel: #121212;
+    out property <color> bg-panel-glass: #121212d1;   // rgba(18,18,18,0.82)
+    out property <color> bg-elevated: #1A1A1A;
+    out property <color> scrim: #0a0a0b99;
+
+    // Text (contrast on bg-base: primary ≈ 17:1, secondary ≈ 7:1)
+    out property <color> text-primary: #F2EFE9;
+    out property <color> text-row: #D8D8D6;
+    out property <color> text-secondary: #9A9A98;
+    out property <color> text-muted: #6E6E6C;
+
+    // Accent
+    out property <color> gold: #C9A86A;
+    out property <color> gold-bright: #D4B878;
+    out property <color> gold-dim: #c9a86a2e;         // rgba(201,168,106,0.18)
+    out property <color> gold-dim-strong: #2a2418;
+    out property <color> gold-pressed: #3a3020;
+
+    // Lines
+    out property <color> line: #ffffff14;             // rgba(255,255,255,0.08)
+    out property <color> line-strong: #ffffff29;
+    out property <color> cover-border: #ffffff1a;     // rgba(255,255,255,0.10)
+    out property <color> hover-fill: #ffffff0d;
+    out property <color> pressed-fill: #ffffff1a;
+    out property <color> field-fill: #ffffff0d;       // rgba(255,255,255,0.05)
+
+    // Metrics
+    out property <length> radius-window: 12px;
+    out property <length> radius-cover: 12px;
+    out property <length> topbar-height: 56px;
+    out property <length> row-height: 52px;
+}

@@ -1,0 +1,172 @@
+import { Theme } from "theme.slint";
+import { PlayButton, SeekBar, IconButton, VolumeControl } from "controls.slint";
+import { NowPlaying, PlayState, TrackListState } from "globals.slint";
+
+// Floating pill with transport, seek and volume. No repeat button: the
+// original player has no repeat mode, so none is drawn.
+export component PlayerBar inherits Rectangle {
+    callback load-folder();
+
+    property <bool> has-track: NowPlaying.title != "";
+
+    height: 104px;
+    border-radius: self.height / 2;
+    background: Theme.bg-panel-glass;
+    border-width: 1px;
+    border-color: Theme.line;
+    drop-shadow-blur: 32px;
+    drop-shadow-color: #000000b3;
+    drop-shadow-offset-y: 10px;
+
+    // Row 1: transport (centred) + volume / menu (right), absolutely placed
+    Rectangle {
+        x: 0;
+        y: 12px;
+        width: parent.width;
+        height: 52px;
+
+        // Transport cluster: 184px wide, centred
+        transport := Rectangle {
+            x: max(24px, min((parent.width - 184px) / 2, parent.width - 388px));
+            width: 184px;
+            height: 52px;
+            opacity: root.has-track ? 1.0 : 0.4;
+
+            IconButton {
+                x: 0;
+                y: 10px;
+                icon-source: @image-url("icons/shuffle.svg");
+                icon-size: 14px;
+                active: TrackListState.shuffle-enabled;
+                clicked => { TrackListState.shuffle-toggled(); }
+            }
+            IconButton {
+                x: 44px;
+                y: 10px;
+                icon-source: @image-url("icons/backward-step.svg");
+                icon-size: 14px;
+                clicked => { PlayState.prev(); }
+            }
+            PlayButton {
+                x: 88px;
+                y: 0;
+                playing: PlayState.is-playing;
+                size: 52px;
+                clicked => { PlayState.play-pause(); }
+            }
+            IconButton {
+                x: 152px;
+                y: 10px;
+                icon-source: @image-url("icons/forward-step.svg");
+                icon-size: 14px;
+                clicked => { PlayState.next(); }
+            }
+        }
+
+        // Swallow clicks on the transport while nothing is loaded
+        if !root.has-track: TouchArea {
+            x: transport.x;
+            width: 184px;
+        }
+
+        VolumeControl {
+            x: parent.width - 28px - 160px;
+            y: 10px;
+            volume <=> PlayState.volume;
+            muted <=> PlayState.muted;
+            changed(vol) => { PlayState.volume-changed(vol); }
+        }
+
+        menu-host := Rectangle {
+            x: parent.width - 28px - 32px;
+            y: 10px;
+            width: 32px;
+            height: 32px;
+
+            IconButton {
+                icon-source: @image-url("icons/ellipsis.svg");
+                icon-size: 14px;
+                clicked => { menu.show(); }
+            }
+            menu := PopupWindow {
+                x: parent.width - 200px;
+                y: -48px;
+                width: 200px;
+                height: 40px;
+                Rectangle {
+                    border-radius: 8px;
+                    background: Theme.bg-elevated;
+                    border-width: 1px;
+                    border-color: Theme.line-strong;
+                    Rectangle {
+                        border-radius: 8px;
+                        background: item-ta.pressed ? Theme.pressed-fill : (item-ta.has-hover ? Theme.hover-fill : transparent);
+                    }
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        Text {
+                            text: "Open folder";
+                            color: Theme.text-row;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            horizontal-stretch: 0;
+                            text: "Ctrl+O";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    item-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.load-folder(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Row 2: time / seek / time
+    Rectangle {
+        x: 0;
+        y: 68px;
+        width: parent.width;
+        height: 24px;
+        opacity: root.has-track ? 1.0 : 0.4;
+
+        HorizontalLayout {
+            padding-left: 40px;
+            padding-right: 40px;
+            spacing: 12px;
+
+            Text {
+                horizontal-stretch: 0;
+                width: 40px;
+                text: NowPlaying.current-time-text;
+                color: Theme.text-secondary;
+                font-family: "Geist Mono";
+                font-size: 11px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            SeekBar {
+                horizontal-stretch: 1;
+                progress: NowPlaying.progress;
+                seek(p) => { PlayState.seek(p); }
+            }
+            Text {
+                horizontal-stretch: 0;
+                width: 40px;
+                text: NowPlaying.total-time-text;
+                color: Theme.text-secondary;
+                font-family: "Geist Mono";
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+
+        if !root.has-track: TouchArea { }
+    }
+}

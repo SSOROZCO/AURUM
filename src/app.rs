@@ -2,7 +2,7 @@ use crate::db::{PlayerState, TrackDatabase};
 use crate::mpris::{MprisControls, MprisTrackInfo};
 use crate::state::{WaveformResult, POLL_INTERVAL_MS, SAVE_INTERVAL_TICKS};
 use crate::track_list::TrackListController;
-use crate::utils::{format_duration_secs, meta_to_track_entry};
+use crate::utils::{format_duration_secs, meta_to_track_entry, tech_labels};
 use crate::{waveform, AppWindow, NowPlaying, PlayState, TrackListState, TrackEntry};
 use anyhow::Result;
 use slint::{ComponentHandle, SharedString};
@@ -180,6 +180,11 @@ impl App {
         np.set_total_time_text(SharedString::from(format_duration_secs(
             entry.duration_secs as f64,
         )));
+        let meta = self.db.get_track_meta(path_str).ok().flatten();
+        let (format, rate, channels) = tech_labels(path_str, meta.as_ref());
+        np.set_format_text(SharedString::from(format));
+        np.set_sample_rate_text(SharedString::from(rate));
+        np.set_channels_text(SharedString::from(channels));
 
         true
     }
@@ -392,6 +397,9 @@ impl App {
         np.set_title(SharedString::default());
         np.set_duration_secs(0.0);
         np.set_total_time_text(SharedString::from("0:00"));
+        np.set_format_text(SharedString::default());
+        np.set_sample_rate_text(SharedString::default());
+        np.set_channels_text(SharedString::default());
         np.set_waveform_image(slint::Image::default());
         np.set_cover_art(slint::Image::default());
         np.set_progress(0.0);

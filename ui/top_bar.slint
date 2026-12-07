@@ -1,0 +1,182 @@
+import { Theme } from "theme.slint";
+import { TrackListState } from "globals.slint";
+
+component WinButton inherits Rectangle {
+    in property <image> icon;
+    in property <bool> danger: false;
+    callback clicked();
+
+    width: 36px;
+    height: 28px;
+    border-radius: 6px;
+    background: ta.pressed
+        ? (root.danger ? #7a2a2a : Theme.pressed-fill)
+        : (ta.has-hover ? (root.danger ? #5a2323 : Theme.hover-fill) : transparent);
+
+    Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 12px;
+        height: 12px;
+        source: root.icon;
+        colorize: ta.has-hover ? Theme.text-primary : Theme.text-secondary;
+        image-fit: contain;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TopBar inherits Rectangle {
+    callback minimize();
+    callback toggle-maximize();
+    callback close();
+    // Hand keyboard focus back to the window's shortcut handler.
+    callback release-focus();
+
+    public function focus-search() {
+        search-input.focus();
+    }
+
+    height: Theme.topbar-height;
+    background: transparent;
+
+    // Drag area under everything else, so controls above still get clicks.
+    WindowMoveArea { }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+
+    HorizontalLayout {
+        padding-left: 24px;
+        padding-right: 12px;
+        spacing: 28px;
+
+        // Brand + the single tab (Library). Playlists do not exist in the
+        // original player, so no fake tab is drawn.
+        HorizontalLayout {
+            horizontal-stretch: 0;
+            spacing: 28px;
+
+            Text {
+                text: "AURUM";
+                color: Theme.gold;
+                font-size: 15px;
+                font-weight: 700;
+                letter-spacing: 4px;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                width: lib-text.preferred-width;
+                lib-text := Text {
+                    text: "Library";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    y: parent.height - 12px;
+                    height: 2px;
+                    background: Theme.gold;
+                }
+            }
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        // Search pill
+        VerticalLayout {
+            horizontal-stretch: 0;
+            preferred-width: 340px;
+            min-width: 160px;
+            alignment: center;
+        Rectangle {
+            height: 34px;
+            border-radius: 17px;
+            background: Theme.field-fill;
+            border-width: 1px;
+            border-color: search-input.has-focus ? Theme.gold : transparent;
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 8px;
+
+                VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    Image {
+                        width: 13px;
+                        height: 13px;
+                        source: @image-url("icons/magnifying-glass.svg");
+                        colorize: Theme.text-muted;
+                        image-fit: contain;
+                    }
+                }
+
+                Rectangle {
+                    if TrackListState.filter-text == "" && !search-input.has-focus: Text {
+                        x: 0;
+                        width: parent.width;
+                        horizontal-alignment: left;
+                        text: "Search music...";
+                        color: Theme.text-muted;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                    search-input := TextInput {
+                        width: 100%;
+                        height: 100%;
+                        vertical-alignment: center;
+                        font-size: 13px;
+                        color: Theme.text-primary;
+                        selection-background-color: Theme.gold-dim;
+                        text: TrackListState.filter-text;
+                        edited => {
+                            TrackListState.filter-text = self.text;
+                            TrackListState.filter-changed(self.text);
+                        }
+                        // Enter: play the first match and return focus.
+                        accepted => {
+                            if (TrackListState.tracks.length > 0) {
+                                TrackListState.track-selected(TrackListState.tracks[0]);
+                            }
+                            root.release-focus();
+                        }
+                        key-pressed(event) => {
+                            // Escape: clear the filter and return focus.
+                            if (event.text == Key.Escape) {
+                                TrackListState.filter-text = "";
+                                TrackListState.filter-changed("");
+                                root.release-focus();
+                                accept
+                            } else {
+                                reject
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            HorizontalLayout {
+                spacing: 2px;
+                WinButton { icon: @image-url("icons/minus.svg"); clicked => { root.minimize(); } }
+                WinButton { icon: @image-url("icons/square.svg"); clicked => { root.toggle-maximize(); } }
+                WinButton { icon: @image-url("icons/xmark.svg"); danger: true; clicked => { root.close(); } }
+            }
+        }
+    }
+}

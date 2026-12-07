@@ -1,21 +1,22 @@
+import { Theme } from "theme.slint";
+
 export component PlayButton inherits Rectangle {
     in property <bool> playing: false;
-    in property <length> size: 36px;
+    in property <length> size: 52px;
     callback clicked();
 
     width: root.size;
+    height: root.size;
     background: transparent;
 
-    property <length> offset-y: (root.height - root.size) / 2;
-
-    // Circle background
     Rectangle {
-        x: 0;
-        y: root.offset-y;
         width: root.size;
         height: root.size;
         border-radius: root.size / 2;
-        background: #73c6ec;
+        border-width: 1.5px;
+        border-color: Theme.gold;
+        background: ta.pressed ? Theme.gold-pressed : (ta.has-hover ? #352b1b : Theme.gold-dim-strong);
+        animate background { duration: 120ms; }
     }
 
     ta := TouchArea {
@@ -24,22 +25,22 @@ export component PlayButton inherits Rectangle {
     }
 
     if !root.playing: Image {
-        x: (root.size - self.width) / 2 + 1px;
-        y: root.offset-y + (root.size - self.height) / 2;
-        width: root.size * 0.36;
-        height: root.size * 0.36;
+        x: (root.size - self.width) / 2 + 2px;
+        y: (root.size - self.height) / 2;
+        width: root.size * 0.34;
+        height: root.size * 0.34;
         source: @image-url("icons/play.svg");
-        colorize: white;
+        colorize: Theme.text-primary;
         image-fit: contain;
     }
 
     if root.playing: Image {
         x: (root.size - self.width) / 2;
-        y: root.offset-y + (root.size - self.height) / 2;
-        width: root.size * 0.32;
-        height: root.size * 0.32;
+        y: (root.size - self.height) / 2;
+        width: root.size * 0.30;
+        height: root.size * 0.30;
         source: @image-url("icons/pause.svg");
-        colorize: white;
+        colorize: Theme.text-primary;
         image-fit: contain;
     }
 }
@@ -52,24 +53,36 @@ export component SeekBar inherits Rectangle {
     property <float> drag-progress: clamp(seek-ta.mouse-x / root.width, 0.0, 1.0);
     property <float> display-progress: root.dragging ? root.drag-progress : root.progress;
 
-    // Track background
+    min-height: 16px;
+
     Rectangle {
         x: 0;
         y: (root.height - 4px) / 2;
         width: root.width;
         height: 4px;
         border-radius: 2px;
-        background: #333;
+        background: #ffffff1f;
     }
 
-    // Filled portion
     Rectangle {
         x: 0;
         y: (root.height - 4px) / 2;
         width: root.width * clamp(root.display-progress, 0.0, 1.0);
         height: 4px;
         border-radius: 2px;
-        background: #73c6ec;
+        background: Theme.gold;
+    }
+
+    // Thumb: visible on hover / while dragging
+    Rectangle {
+        x: root.width * clamp(root.display-progress, 0.0, 1.0) - 6px;
+        y: (root.height - 12px) / 2;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: Theme.gold-bright;
+        opacity: (seek-ta.has-hover || root.dragging) ? 1.0 : 0.0;
+        animate opacity { duration: 120ms; }
     }
 
     seek-ta := TouchArea {
@@ -90,16 +103,17 @@ export component IconButton inherits Rectangle {
     callback clicked();
 
     horizontal-stretch: 0;
-    width: 28px;
+    width: 32px;
+    height: 32px;
     background: transparent;
 
     Rectangle {
-        x: 0;
-        y: (parent.height - 28px) / 2;
-        width: 28px;
-        height: 28px;
-        border-radius: 14px;
-        background: ta.has-hover ? #333 : transparent;
+        x: (parent.width - 32px) / 2;
+        y: (parent.height - 32px) / 2;
+        width: 32px;
+        height: 32px;
+        border-radius: 16px;
+        background: ta.pressed ? Theme.pressed-fill : (ta.has-hover ? Theme.hover-fill : transparent);
     }
 
     Image {
@@ -108,7 +122,7 @@ export component IconButton inherits Rectangle {
         width: root.icon-size;
         height: root.icon-size;
         source: root.icon-source;
-        colorize: root.active ? #73c6ec : (ta.has-hover ? white : #999);
+        colorize: root.active ? Theme.gold : (ta.has-hover ? Theme.text-primary : Theme.text-secondary);
         image-fit: contain;
         opacity: root.icon-opacity;
     }
@@ -124,53 +138,52 @@ export component VolumeControl inherits Rectangle {
     in-out property <bool> muted: false;
     callback changed(float);
 
+    // Muted shows an empty slider so the control never lies.
     property <float> display-volume: root.muted ? 0.0 : root.volume;
-    property <length> track-left: 24px;
-    property <length> track-width: root.width - track-left;
+    property <length> track-left: 28px;
+    property <length> track-width: root.width - track-left - 6px;
 
-    width: 120px;
+    width: 124px;
+    height: 32px;
 
-    // Speaker icon — changes based on mute state and volume level
     Rectangle {
         x: 0;
-        y: (root.height - 20px) / 2;
-        width: 20px;
-        height: 20px;
+        y: (root.height - 28px) / 2;
+        width: 28px;
+        height: 28px;
+        border-radius: 14px;
+        background: icon-ta.pressed ? Theme.pressed-fill : (icon-ta.has-hover ? Theme.hover-fill : transparent);
 
         if root.muted: Image {
-            width: 14px;
-            height: 14px;
+            width: 14px; height: 14px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             source: @image-url("icons/volume-xmark.svg");
-            colorize: icon-ta.has-hover ? white : #999;
+            colorize: icon-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
             image-fit: contain;
         }
         if !root.muted && root.volume == 0: Image {
-            width: 14px;
-            height: 14px;
+            width: 14px; height: 14px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             source: @image-url("icons/volume-off.svg");
-            colorize: icon-ta.has-hover ? white : #999;
+            colorize: icon-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
             image-fit: contain;
         }
         if !root.muted && root.volume > 0 && root.volume <= 0.5: Image {
-            width: 14px;
-            height: 14px;
+            width: 14px; height: 14px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             source: @image-url("icons/volume-low.svg");
-            colorize: icon-ta.has-hover ? white : #999;
+            colorize: icon-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
             image-fit: contain;
         }
         if !root.muted && root.volume > 0.5: Image {
-            width: 14px;
-            height: 14px;
+            width: 14px; height: 14px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             source: @image-url("icons/volume-high.svg");
-            colorize: icon-ta.has-hover ? white : #999;
+            colorize: icon-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
             image-fit: contain;
         }
 
@@ -183,34 +196,31 @@ export component VolumeControl inherits Rectangle {
         }
     }
 
-    // Track background
     Rectangle {
         x: root.track-left;
-        y: (root.height - 4px) / 2;
+        y: (root.height - 3px) / 2;
         width: root.track-width;
-        height: 4px;
-        border-radius: 2px;
-        background: #333;
+        height: 3px;
+        border-radius: 1.5px;
+        background: #ffffff1f;
     }
 
-    // Filled portion
     Rectangle {
         x: root.track-left;
-        y: (root.height - 4px) / 2;
+        y: (root.height - 3px) / 2;
         width: root.track-width * clamp(root.display-volume, 0.0, 1.0);
-        height: 4px;
-        border-radius: 2px;
-        background: #73c6ec;
+        height: 3px;
+        border-radius: 1.5px;
+        background: root.muted ? Theme.text-muted : Theme.gold;
     }
 
-    // Thumb
     Rectangle {
         x: root.track-left + root.track-width * clamp(root.display-volume, 0.0, 1.0) - 5px;
         y: (root.height - 10px) / 2;
         width: 10px;
         height: 10px;
         border-radius: 5px;
-        background: #ccc;
+        background: Theme.text-primary;
     }
 
     slider-ta := TouchArea {
@@ -231,5 +241,52 @@ export component VolumeControl inherits Rectangle {
             root.volume = clamp(self.mouse-x / root.track-width, 0.0, 1.0);
             root.changed(root.volume);
         }
+    }
+}
+
+// Small pill used for real file facts (format, sample rate, channels).
+export component Badge inherits Rectangle {
+    in property <string> text;
+    horizontal-stretch: 0;
+    height: 22px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Theme.line-strong;
+    background: Theme.hover-fill;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.text;
+            color: Theme.text-secondary;
+            font-size: 11px;
+            letter-spacing: 0.8px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Animated equaliser bars. Moves only while `playing`; paused = still bars
+// (they are never hidden). Purely decorative, not tied to real FFT data.
+export component EqBars inherits Rectangle {
+    in property <bool> playing: false;
+    in property <[float]> base: [0.5, 0.9, 0.65, 0.8];
+    in property <length> bar-width: 3px;
+    in property <length> gap: 2px;
+
+    width: root.base.length * root.bar-width + (root.base.length - 1) * root.gap;
+
+    for h[i] in root.base: Rectangle {
+        property <float> period: 900 + i * 170;
+        property <float> level: root.playing
+            ? 0.30 + 0.70 * abs(sin(180deg * mod(animation-tick() / 1ms + i * 230, self.period) / self.period))
+            : h;
+        x: i * (root.bar-width + root.gap);
+        width: root.bar-width;
+        height: root.height * self.level;
+        y: root.height - self.height;
+        border-radius: 1px;
+        background: Theme.gold;
     }
 }
