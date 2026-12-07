@@ -103,6 +103,13 @@ pub fn collect_audio_files(folder: &Path) -> Result<Vec<PathBuf>> {
             paths.extend(collect_audio_files(&path)?);
         }
 
+        // macOS: ignorar AppleDouble (._*.flac) y .DS_Store, no son audio real
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if name.starts_with("._") || name == ".DS_Store" {
+                continue;
+            }
+        }
+
         if let Some(ext) = path.extension() {
             let ext_str = ext.to_string_lossy().to_lowercase();
             if matches!(ext_str.as_str(), "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac") {
