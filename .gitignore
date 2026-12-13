@@ -1,2 +1,6 @@
-slix-player.db/
-target/
+/target/
+*.bak*
+*.bak-*
+*.log
+*.zip
+.DS_Store
