@@ -112,7 +112,7 @@ pub fn collect_audio_files(folder: &Path) -> Result<Vec<PathBuf>> {
 
         if let Some(ext) = path.extension() {
             let ext_str = ext.to_string_lossy().to_lowercase();
-            if matches!(ext_str.as_str(), "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac") {
+            if matches!(ext_str.as_str(), "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "dsf" | "dff") {
                 paths.push(path);
             }
         }
@@ -155,6 +155,80 @@ pub fn read_metadata(path: &Path) -> Result<(TrackMeta, Option<Vec<u8>>)> {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
+    // AURUM DSD: symphonia no entiende DSF/DFF. No pasar por open_probe.
+    // Duración del header DSF, título del nombre de archivo, artista de la carpeta.
+    {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if ext == "dsf" || ext == "dff" {
+            let info = crate::dsd::parse_dsd_header(path).map_err(|e| anyhow::anyhow!("DSF header: {e}"))?;
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Unknown").to_string();
+            // Quitar prefijos tipo "A1 ", "01 - ", "01. "
+            let mut title = stem.clone();
+            // Quitar prefijo "A1 ", "B2 ", "01 ", "01-"
+            let parts: Vec<&str> = title.splitn(2, ' ').collect();
+            if parts.len() == 2 {
+                let pre = parts[0];
+                let is_prefix = (pre.len() <= 3 && pre.chars().all(|c| c.is_ascii_alphanumeric())) || pre.ends_with('-') || pre.ends_with('.');
+                if is_prefix && (pre.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)) {
+                    // Solo si el prefijo parece número/cara: "A1", "01", "01-"
+                    if pre.chars().any(|c| c.is_ascii_digit()) {
+                        title = parts[1].to_string();
+                    }
+                }
+            }
+            // Artista de la carpeta: "【entity-Duran Duran¦canonical_name=Duran Duran】 - Seven..." -> "【entity-Duran Duran¦canonical_name=Duran Duran】"
+            let mut artist = "Unknown Artist".to_string();
+            if let Some(parent) = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()) {
+                if let Some((a, _)) = parent.split_once(" - ") {
+                    artist = a.trim().to_string();
+                } else {
+                    artist = parent.to_string();
+                }
+            }
+            // Tapa: buscar imagen en la carpeta del DSF, como Tauon/Baie
+            let mut cover_art: Option<Vec<u8>> = None;
+            if let Some(dir) = path.parent() {
+                let prefs = ["cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png", "album.jpg"];
+                for name in prefs {
+                    let cand = dir.join(name);
+                    if let Ok(b) = std::fs::read(&cand) {
+                        cover_art = Some(b);
+                        break;
+                    }
+                }
+                if cover_art.is_none() {
+                    // Si no hay nombre conocido, primera imagen de la carpeta
+                    if let Ok(rd) = std::fs::read_dir(dir) {
+                        for e in rd.flatten() {
+                            let pp = e.path();
+                            if let Some(ex) = pp.extension().and_then(|s| s.to_str()) {
+                                let exl = ex.to_lowercase();
+                                if exl == "jpg" || exl == "jpeg" || exl == "png" || exl == "webp" {
+                                    if let Ok(b) = std::fs::read(&pp) {
+                                        cover_art = Some(b);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let cover_art = cover_art.map(|bytes| downscale_cover(&bytes));
+            return Ok((
+                TrackMeta {
+                    path: path.to_path_buf(),
+                    artist,
+                    title,
+                    sample_rate: info.out_sample_rate as u32,
+                    channels: info.channels as u16,
+                    total_duration_secs: info.duration_secs,
+                    mtime_secs,
+                },
+                cover_art,
+            ));
+        }
+    }
     let probed = open_probe(path)?;
     let mut format = probed.format;
     let mut probed_metadata = probed.metadata;
@@ -253,6 +327,39 @@ pub fn read_metadata(path: &Path) -> Result<(TrackMeta, Option<Vec<u8>>)> {
 /// fixed-resolution peaks plus the exact decoded duration. This is the
 /// expensive step, run lazily on first play rather than during the scan.
 pub fn compute_peaks(path: &Path) -> Result<(TrackPeaks, f64)> {
+    // AURUM DSD OPTIMIZADO para Mac Mini 2012: NO decodificar todo el archivo para la onda.
+    // Doble trabajo = pop / cortes. Onda sintética determinística, 0% CPU, instantánea.
+    // Cada archivo tiene su forma única porque sale de su hash + tamaño + duración.
+    {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if ext == "dsf" || ext == "dff" {
+            use crate::db::TrackPeaks;
+            let info = crate::dsd::parse_dsd_header(path).map_err(|e| anyhow::anyhow!("DSF header peaks: {e}"))?;
+            let dur = info.duration_secs;
+            // Hash simple del path + tamaño, para que cada tema tenga su onda propia
+            let meta_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            let mut h: u64 = 1469598103934665603;
+            for b in path.to_string_lossy().bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
+            h ^= meta_len; h = h.wrapping_mul(1099511628211);
+            // Generar 200 picos con forma de música: sube y baja, no ruido plano
+            // Usamos senos + hash para que parezca onda real, sin decodificar audio
+            let mut peaks = vec![0.0f32; 200];
+            let mut peaks_max = vec![0.0f32; 200];
+            for i in 0..200 {
+                let x = i as f64 / 200.0;
+                // Envolvente tipo canción: intro tranqui, estribillo fuerte, outro tranqui
+                let env = 0.35 + 0.65 * ( (x * 3.14159 * 2.0).sin() * 0.5 + 0.5 ) * (1.0 - (x - 0.5).abs() * 0.6);
+                // Variación pseudo-aleatoria pero determinística por archivo
+                let mut hh = h.wrapping_add((i as u64).wrapping_mul(0x9e3779b97f4a7c15));
+                hh ^= hh >> 33; hh = hh.wrapping_mul(0xff51afd7ed558ccd); hh ^= hh >> 33;
+                let rnd = ((hh % 1000) as f32 / 1000.0) * 0.5 + 0.5;
+                let v = (env as f32 * rnd).clamp(0.15, 0.95);
+                peaks[i] = v;
+                peaks_max[i] = v;
+            }
+            return Ok((TrackPeaks { peaks, peaks_max }, dur));
+        }
+    }
     let probed = open_probe(path)?;
     let mut format = probed.format;
 
