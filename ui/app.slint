@@ -185,6 +185,10 @@ export component AppWindow inherits Window {
             } else if (plain && (event.text == "s" || event.text == "S")) {
                 TrackListState.shuffle-toggled();
                 accept
+            // R: cycle repeat mode (Off -> All -> One).
+            } else if (plain && (event.text == "r" || event.text == "R")) {
+                PlayState.repeat-cycled();
+                accept
             // L: scroll the track list to the playing track.
             } else if (plain && (event.text == "l" || event.text == "L")) {
                 TrackListState.reveal-current();

@@ -36,6 +36,10 @@ export global PlayState {
     callback volume-changed(float);
     callback next();
     callback prev();
+    // Repeat mode owned by Rust: 0 = Off, 1 = All, 2 = One. Slint only renders
+    // it and asks Rust to cycle it.
+    in property <int> repeat-mode: 0;
+    callback repeat-cycled();
 }
 
 export global TrackListState {

@@ -1,8 +1,9 @@
 import { Theme } from "theme.slint";
 import { PlayButton, SeekBar, IconButton, VolumeControl } from "controls.slint";
+import { RepeatButton } from "repeat_button.slint";
 import { NowPlaying, PlayState, TrackListState } from "globals.slint";
 
-// Floating pill with transport, seek and volume. No repeat button: the
+// Floating pill with transport, seek and volume. Repeat is in repeat_button.slint:
 // original player has no repeat mode, so none is drawn.
 export component PlayerBar inherits Rectangle {
     callback load-folder();
@@ -25,10 +26,10 @@ export component PlayerBar inherits Rectangle {
         width: parent.width;
         height: 52px;
 
-        // Transport cluster: 184px wide, centred
+        // Transport cluster: 228px wide, centred
         transport := Rectangle {
-            x: max(24px, min((parent.width - 184px) / 2, parent.width - 388px));
-            width: 184px;
+            x: max(24px, min((parent.width - 228px) / 2, parent.width - 432px));
+            width: 228px;
             height: 52px;
             opacity: root.has-track ? 1.0 : 0.4;
 
@@ -61,12 +62,18 @@ export component PlayerBar inherits Rectangle {
                 icon-size: 14px;
                 clicked => { PlayState.next(); }
             }
+            RepeatButton {
+                x: 196px;
+                y: 10px;
+                mode: PlayState.repeat-mode;
+                clicked => { PlayState.repeat-cycled(); }
+            }
         }
 
         // Swallow clicks on the transport while nothing is loaded
         if !root.has-track: TouchArea {
             x: transport.x;
-            width: 184px;
+            width: 228px;
         }
 
         VolumeControl {

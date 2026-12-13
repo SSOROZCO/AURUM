@@ -13,6 +13,41 @@ pub const COL_TITLE: i32 = 1;
 pub const COL_DURATION: i32 = 2;
 pub const COL_MODIFIED: i32 = 3;
 
+/// Repeat behaviour when a track ends on its own. Cycles Off -> All -> One.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+impl RepeatMode {
+    pub fn next(self) -> Self {
+        match self {
+            RepeatMode::Off => RepeatMode::All,
+            RepeatMode::All => RepeatMode::One,
+            RepeatMode::One => RepeatMode::Off,
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            RepeatMode::Off => 0,
+            RepeatMode::All => 1,
+            RepeatMode::One => 2,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => RepeatMode::All,
+            2 => RepeatMode::One,
+            _ => RepeatMode::Off,
+        }
+    }
+}
+
 /// Result from background waveform loading thread.
 pub struct WaveformResult {
     pub peaks: Vec<f32>,

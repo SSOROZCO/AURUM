@@ -94,3 +94,62 @@ Para cerrar los `TODO-backend` hay que ampliar `read_metadata` y el esquema de
   al terminar (mientras tanto se ve el progreso "Analysing… n/m").
 - Menú ⋯ y arrastre de ventana dependen del backend winit; no se probaron en
   macOS ni Windows.
+
+## Repeat (Off → All → One)
+
+Botón nuevo en la PlayerBar, justo a la derecha de «siguiente», con el mismo
+tamaño y estilo que Shuffle. Ciclo: **Off → Repeat All → Repeat One → Off**.
+Se cambia con el botón o con la tecla `R`.
+
+| Estado | Icono | Comportamiento al terminar un tema solo |
+|---|---|---|
+| Off | gris apagado, sin badge | igual que antes: avanza y para al final de la cola |
+| Repeat All | dorado (`Theme.gold`) | tras el último tema vuelve al primero |
+| Repeat One | dorado + badge «1» | vuelve a reproducir el **mismo** `TrackEntry` desde 0 (no se duplica nada en la cola) |
+
+Next / Prev manuales: en Repeat One pasan al tema siguiente / anterior (no se
+quedan trabados). En Repeat All, Next en el último tema salta al primero y Prev
+en el primero salta al último. En Off no cambian.
+
+Rendimiento: **no se usa `animation-tick()`** en nada de esto. El «pop» del «1»
+(escala 0.6 → 1.0, 180 ms, `ease-out-back`) es un `animate` de propiedad que
+corre una sola vez al entrar en Repeat One; el brillo dorado se apaga solo con un
+`Timer` de un único disparo (650 ms) que solo está activo justo después de
+activar Repeat One. En reposo, en cualquier modo, no hay animación, ni timer, ni
+repintado. Accesibilidad: `accessible-label` («Repeat: Off / All / One») y
+tooltip al pasar el mouse.
+
+El modo se guarda en la base bajo una clave propia (`repeat`, 1 byte) y se
+restaura al abrir. No se cambió el layout de `PlayerState`, así que el estado
+guardado por versiones anteriores sigue siendo válido.
+
+### Archivos tocados por Repeat
+
+| Archivo | Cambio |
+|---|---|
+| `ui/repeat_button.slint` | **Nuevo.** Botón con 3 estados, badge, glow y tooltip |
+| `ui/icons/repeat.svg` | **Nuevo.** Dos flechas en bucle (vector, sin imágenes nuevas) |
+| `ui/player_bar.slint` | Añade el botón; el bloque de transporte pasa de 184 a 228 px |
+| `ui/globals.slint` | `PlayState.repeat-mode` (solo lectura para la UI) y `repeat-cycled()` |
+| `ui/app.slint` | Atajo `R` |
+| `src/state.rs` | `enum RepeatMode` (Off / All / One) |
+| `src/db.rs` | `get_repeat_mode()` / `put_repeat_mode()` (clave `repeat`) |
+| `src/app.rs` | Estado `repeat`, `register_repeat()`, `poll_auto_advance` y Next/Prev |
+
+No se tocó `rodio`, `cpal`, `symphonia`, `fjall`, `souvlaki`, el fondo, `EqBars`
+ni `poll_playback_progress`.
+
+### Cómo probar Repeat
+
+1. **Off:** con el botón gris, reproducí el penúltimo tema. Al terminar el último
+   la reproducción se detiene.
+2. **All:** pulsá `R` una vez (icono dorado, sin «1»). Dejá terminar el último
+   tema: arranca el primero de la cola.
+3. **One:** pulsá `R` otra vez (aparece el «1» con un pop). Dejá terminar un
+   tema: se repite el mismo, una y otra vez, y el «1» queda fijo. `Ctrl+→` pasa
+   al siguiente tema, que también se repite.
+4. Un tercer `R` vuelve a Off. Cerrá y reabrí: el modo se conserva.
+
+Limitación: el loop no es gapless. Al terminar el archivo se vuelve a abrir y
+decodificar, por lo que puede haber un corte breve en el punto de repetición
+(como mucho un ciclo de polling, 50 ms, más el tiempo de apertura).

@@ -167,4 +167,19 @@ impl TrackDatabase {
         self.state.insert(b"player", value)?;
         Ok(())
     }
+
+    /// Repeat mode lives under its own key so the bincode layout of
+    /// `PlayerState` (and any state saved by older versions) stays valid.
+    pub fn get_repeat_mode(&self) -> Result<u8> {
+        Ok(self
+            .state
+            .get(b"repeat")?
+            .and_then(|v| v.first().copied())
+            .unwrap_or(0))
+    }
+
+    pub fn put_repeat_mode(&self, mode: u8) -> Result<()> {
+        self.state.insert(b"repeat", vec![mode])?;
+        Ok(())
+    }
 }

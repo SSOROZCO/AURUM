@@ -1,13 +1,13 @@
 use crate::db::{PlayerState, TrackDatabase};
 use crate::mpris::{MprisControls, MprisTrackInfo};
-use crate::state::{WaveformResult, POLL_INTERVAL_MS, SAVE_INTERVAL_TICKS};
+use crate::state::{RepeatMode, WaveformResult, POLL_INTERVAL_MS, SAVE_INTERVAL_TICKS};
 use crate::track_list::TrackListController;
 use crate::utils::{format_duration_secs, meta_to_track_entry, tech_labels};
 use crate::{waveform, AppWindow, NowPlaying, PlayState, TrackListState, TrackEntry};
 use anyhow::Result;
 use slint::{ComponentHandle, SharedString};
 use souvlaki::{MediaPlayback, MediaPosition};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -84,6 +84,7 @@ pub struct App {
     last_folder: RefCell<PathBuf>,
     pending_scroll: RefCell<i32>,
     main_timer: RefCell<Option<slint::Timer>>,
+    repeat: Cell<RepeatMode>,
 }
 
 impl App {
@@ -95,6 +96,7 @@ impl App {
         last_folder: PathBuf,
     ) -> Result<Rc<Self>> {
         let media_controls = MprisControls::init(window.as_weak())?;
+        let repeat = RepeatMode::from_u8(db.get_repeat_mode().unwrap_or(0));
 
         Ok(Rc::new(Self {
             weak: window.as_weak(),
@@ -111,6 +113,7 @@ impl App {
             last_folder: RefCell::new(last_folder),
             pending_scroll: RefCell::new(-1),
             main_timer: RefCell::new(None),
+            repeat: Cell::new(repeat),
         }))
     }
 
@@ -449,22 +452,40 @@ impl App {
         window.global::<PlayState>().set_is_playing(is_playing);
     }
 
-    /// Advance to next track when current track finishes naturally.
+    /// Advance when the current track finishes naturally, honouring the
+    /// repeat mode: Off stops after the last track, All wraps to the first,
+    /// One replays the same track from the start.
     fn poll_auto_advance(self: &Rc<Self>) {
         let dur = self.now_playing_duration();
-        if !self.sink.is_paused() && self.sink.empty() && dur > 0.0 {
-            let path = self.now_playing_path();
-            let idx = self.track_list.find_index_by_path(&path);
-            let count = self.track_list.track_count() as i32;
-            if idx >= 0 && idx < count - 1 {
-                if let Some(entry) = self.track_list.get_track_at((idx + 1) as usize) {
-                    self.play_track_entry(&entry, true);
-                }
+        if self.sink.is_paused() || !self.sink.empty() || dur <= 0.0 {
+            return;
+        }
+        let path = self.now_playing_path();
+        let mode = self.repeat.get();
+        let idx = self.track_list.find_index_by_path(&path);
+        let count = self.track_list.track_count() as i32;
+        let target = if mode == RepeatMode::One {
+            if idx >= 0 {
+                self.track_list.get_track_at(idx as usize)
             } else {
-                // No more tracks — clear duration so we don't keep firing
-                self.window()
-                    .global::<NowPlaying>()
-                    .set_duration_secs(0.0);
+                self.db.get_track_meta(&path).ok().flatten().map(|m| meta_to_track_entry(&m))
+            }
+        } else if idx >= 0 && idx < count - 1 {
+            self.track_list.get_track_at((idx + 1) as usize)
+        } else if mode == RepeatMode::All && count > 0 {
+            self.track_list.get_track_at(0)
+        } else {
+            None
+        };
+        match target {
+            Some(entry) => {
+                self.play_track_entry(&entry, mode != RepeatMode::One);
+                if self.sink.empty() {
+                    self.window().global::<NowPlaying>().set_duration_secs(0.0);
+                }
+            }
+            None => {
+                self.window().global::<NowPlaying>().set_duration_secs(0.0);
             }
         }
     }
@@ -540,6 +561,7 @@ impl App {
         self.register_seek();
         self.register_next();
         self.register_prev();
+        self.register_repeat();
         self.register_poll_timer();
     }
 
@@ -631,10 +653,17 @@ impl App {
             let path = app.now_playing_path();
             let idx = app.track_list.find_index_by_path(&path);
             let count = app.track_list.track_count() as i32;
-            if idx >= 0 && idx < count - 1 {
-                if let Some(entry) = app.track_list.get_track_at((idx + 1) as usize) {
-                    app.play_track_entry(&entry, true);
-                }
+            // Manual Next siempre avanza (incluso en Repeat One); Repeat All
+            // envuelve del último al primero.
+            let target = if idx >= 0 && idx < count - 1 {
+                Some((idx + 1) as usize)
+            } else if idx >= 0 && app.repeat.get() == RepeatMode::All {
+                Some(0)
+            } else {
+                None
+            };
+            if let Some(entry) = target.and_then(|i| app.track_list.get_track_at(i)) {
+                app.play_track_entry(&entry, true);
             }
         });
     }
@@ -644,10 +673,33 @@ impl App {
         self.window().global::<PlayState>().on_prev(move || {
             let path = app.now_playing_path();
             let idx = app.track_list.find_index_by_path(&path);
-            if idx > 0 {
-                if let Some(entry) = app.track_list.get_track_at((idx - 1) as usize) {
-                    app.play_track_entry(&entry, true);
-                }
+            let count = app.track_list.track_count() as i32;
+            let target = if idx > 0 {
+                Some((idx - 1) as usize)
+            } else if idx == 0 && count > 1 && app.repeat.get() == RepeatMode::All {
+                Some((count - 1) as usize)
+            } else {
+                None
+            };
+            if let Some(entry) = target.and_then(|i| app.track_list.get_track_at(i)) {
+                app.play_track_entry(&entry, true);
+            }
+        });
+    }
+
+
+    /// Repeat button / `R` key: cycle Off -> All -> One and persist the choice.
+    fn register_repeat(self: &Rc<Self>) {
+        let window = self.window();
+        let ps = window.global::<PlayState>();
+        ps.set_repeat_mode(self.repeat.get().as_u8() as i32);
+        let app = self.clone();
+        ps.on_repeat_cycled(move || {
+            let next = app.repeat.get().next();
+            app.repeat.set(next);
+            app.window().global::<PlayState>().set_repeat_mode(next.as_u8() as i32);
+            if let Err(e) = app.db.put_repeat_mode(next.as_u8()) {
+                eprintln!("Failed to save repeat mode: {e}");
             }
         });
     }

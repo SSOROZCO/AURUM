@@ -1,0 +1,116 @@
+import { Theme } from "theme.slint";
+
+// Repeat button with three states (0 = Off, 1 = All, 2 = One).
+//
+// Performance contract: nothing here runs per frame. The "1" badge pop is a
+// one-shot property `animate` (180 ms) triggered by the mode change, and the
+// glow is a one-shot fade driven by a Timer that is only running for ~650 ms
+// after activating Repeat One. At rest (any mode) there is no animation, no
+// timer and no repaint.
+export component RepeatButton inherits Rectangle {
+    in property <int> mode: 0;
+    callback clicked();
+
+    property <bool> is-one: root.mode == 2;
+    property <string> label: root.mode == 0 ? "Repeat: Off" : (root.mode == 1 ? "Repeat: All" : "Repeat: One");
+    // Glow is on for a short moment right after Repeat One is activated.
+    property <bool> glow: false;
+
+    horizontal-stretch: 0;
+    width: 32px;
+    height: 32px;
+    background: transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+
+    changed mode => {
+        root.glow = root.mode == 2;
+    }
+
+    // One-shot: switches the glow off 650 ms after it was switched on.
+    Timer {
+        interval: 650ms;
+        running: root.glow;
+        triggered => { root.glow = false; }
+    }
+
+    // Hover / pressed disc (same as IconButton)
+    Rectangle {
+        width: 32px;
+        height: 32px;
+        border-radius: 16px;
+        background: ta.pressed ? Theme.pressed-fill : (ta.has-hover ? Theme.hover-fill : transparent);
+    }
+
+    Image {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: 15px;
+        height: 15px;
+        source: @image-url("icons/repeat.svg");
+        colorize: root.mode == 0
+            ? (ta.has-hover ? Theme.text-primary : Theme.text-secondary)
+            : Theme.gold;
+        image-fit: contain;
+    }
+
+    // Soft golden glow behind the badge; fades in fast, fades out by itself.
+    Rectangle {
+        x: root.width - 24px;
+        y: -2px;
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: @radial-gradient(circle, #C9A86Acc 0%, #C9A86A00 100%);
+        opacity: root.glow ? 1.0 : 0.0;
+        animate opacity { duration: root.glow ? 120ms : 500ms; easing: ease-out; }
+    }
+
+    // The "1" badge: pops from 0.6 to 1.0 when Repeat One is selected, then
+    // stays fixed. Always present so the property animation has a start value.
+    Rectangle {
+        x: root.width - 17px;
+        y: 3px;
+        width: 13px;
+        height: 13px;
+        border-radius: 6.5px;
+        background: Theme.gold;
+        opacity: root.is-one ? 1.0 : 0.0;
+        transform-scale: root.is-one ? 1.0 : 0.6;
+        animate transform-scale { duration: 180ms; easing: ease-out-back; }
+        animate opacity { duration: 120ms; easing: ease-out; }
+
+        Text {
+            text: "1";
+            color: Theme.bg-base;
+            font-size: 9px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // Tooltip (hover): Off / Repeat All / Repeat One
+    if ta.has-hover: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: -30px;
+        width: tip.preferred-width + 20px;
+        height: 24px;
+        border-radius: 6px;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.line-strong;
+        tip := Text {
+            text: root.label;
+            color: Theme.text-row;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
