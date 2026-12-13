@@ -78,6 +78,9 @@ pub struct App {
     current_peaks: RefCell<Vec<f32>>,
     current_peaks_max: RefCell<Vec<f32>>,
     last_waveform_width: RefCell<u32>,
+    last_poll_progress: RefCell<f32>,
+    last_poll_time: RefCell<String>,
+    last_poll_playing: RefCell<bool>,
     last_folder: RefCell<PathBuf>,
     pending_scroll: RefCell<i32>,
     main_timer: RefCell<Option<slint::Timer>>,
@@ -102,6 +105,9 @@ impl App {
             current_peaks: RefCell::new(Vec::new()),
             current_peaks_max: RefCell::new(Vec::new()),
             last_waveform_width: RefCell::new(0),
+            last_poll_progress: RefCell::new(-1.0),
+            last_poll_time: RefCell::new(String::new()),
+            last_poll_playing: RefCell::new(false),
             last_folder: RefCell::new(last_folder),
             pending_scroll: RefCell::new(-1),
             main_timer: RefCell::new(None),
@@ -423,13 +429,24 @@ impl App {
         } else {
             0.0
         };
+        let progress_f = progress.min(1.0) as f32;
+        let time_txt = format_duration_secs(pos.as_secs_f64());
+        let is_playing = !self.sink.is_paused() && !self.sink.empty();
+        // Solo repintar si cambió algo visible: progreso >=0.001, segundo, o play/pause
+        if (progress_f - *self.last_poll_progress.borrow()).abs() < 0.001
+            && *self.last_poll_time.borrow() == time_txt
+            && *self.last_poll_playing.borrow() == is_playing
+        {
+            return;
+        }
+        *self.last_poll_progress.borrow_mut() = progress_f;
+        *self.last_poll_time.borrow_mut() = time_txt.clone();
+        *self.last_poll_playing.borrow_mut() = is_playing;
         let window = self.window();
         let np = window.global::<NowPlaying>();
-        np.set_progress(progress.min(1.0) as f32);
-        np.set_current_time_text(SharedString::from(format_duration_secs(pos.as_secs_f64())));
-        window
-            .global::<PlayState>()
-            .set_is_playing(!self.sink.is_paused() && !self.sink.empty());
+        np.set_progress(progress_f);
+        np.set_current_time_text(SharedString::from(time_txt));
+        window.global::<PlayState>().set_is_playing(is_playing);
     }
 
     /// Advance to next track when current track finishes naturally.

@@ -279,9 +279,8 @@ export component EqBars inherits Rectangle {
 
     for h[i] in root.base: Rectangle {
         property <float> period: 900 + i * 170;
-        property <float> level: root.playing
-            ? 0.30 + 0.70 * abs(sin(180deg * mod(animation-tick() / 1ms + i * 230, self.period) / self.period))
-            : h;
+        // TEST-CPU: EQ estatico, sin animation-tick() para no repintar a 60fps
+        property <float> level: h;
         x: i * (root.bar-width + root.gap);
         width: root.bar-width;
         height: root.height * self.level;
