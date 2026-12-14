@@ -99,13 +99,6 @@ Launch AURUM and open a root music directory (<kbd>Ctrl</kbd>+<kbd>O</kbd>). The
 
 ---
 
-## Roadmap (v1.1)
-
-- **Settings & Themes:** Configurable background renderer (default Slint-drawn mountain theme and pure dark mode, with optional custom image backgrounds planned later).
-- **Codec Scope:** AVIF album art support deferred to avoid external decoder overhead on low-spec hardware.
-
----
-
 ## Stack
 
 - **UI Framework:** [Slint](https://slint.dev/)
