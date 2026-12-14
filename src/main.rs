@@ -1,6 +1,7 @@
 mod app;
 mod audio;
 mod db;
+mod dsd;
 mod mpris;
 mod scan;
 mod state;
@@ -23,7 +24,7 @@ fn main() -> Result<()> {
         })
         .build()?;
     slint::platform::set_platform(Box::new(backend))?;
-    slint::set_xdg_app_id("slix-player")?;
+    slint::set_xdg_app_id("aurum")?;
 
     let db_dir = dirs::state_dir()
         .or_else(|| dirs::data_local_dir())

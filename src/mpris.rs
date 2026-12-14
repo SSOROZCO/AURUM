@@ -24,7 +24,7 @@ impl MprisControls {
     pub fn init(weak: slint::Weak<AppWindow>) -> Result<Self> {
         let config = PlatformConfig {
             dbus_name: "slix_player",
-            display_name: "Slix Player",
+            display_name: "AURUM",
             hwnd: None,
         };
 

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AURUM
+GenericName=Music Player
+Comment=Reproductor en Rust con DSD nativo, sin VLC
+Exec=slix-player
+Icon=aurum
+Terminal=false
+Categories=AudioVideo;Audio;Music;Player;
+StartupWMClass=slix-player

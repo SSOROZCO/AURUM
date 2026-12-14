@@ -25,9 +25,9 @@ export component AppWindow inherits Window {
     resize-border-width: 8px;
     background: transparent;
     title: NowPlaying.artist != "" && NowPlaying.title != ""
-        ? NowPlaying.artist + " - " + NowPlaying.title
+        ? "AURUM - " + NowPlaying.artist + " - " + NowPlaying.title
         : NowPlaying.title != ""
-            ? NowPlaying.title
+            ? "AURUM - " + NowPlaying.title
             : "AURUM";
     preferred-width: 1280px;
     preferred-height: 760px;
