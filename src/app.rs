@@ -1,3 +1,4 @@
+use rodio::Source;
 use crate::db::{PlayerState, TrackDatabase};
 use crate::mpris::{MprisControls, MprisTrackInfo};
 use crate::state::{RepeatMode, WaveformResult, POLL_INTERVAL_MS, SAVE_INTERVAL_TICKS};
@@ -212,8 +213,12 @@ impl App {
         match std::fs::File::open(path_str) {
             Ok(file) => match rodio::Decoder::try_from(file) {
                 Ok(source) => {
-                    // Camino original slix, el mixer resamplea solo según el rate del Decoder
-                    self.sink.append(source);
+                    // AURUM v1.0.2 FIX FLAC 96kHz despues de DSF: forzar todo PCM a 48kHz
+                    // antes de entrar al sink. Si no, rodio deja el sink enganchado en 48kHz
+                    // del DSF anterior y el FLAC 96kHz suena lerdo y grave.
+                    let ch = source.channels();
+                    let uniform = rodio::source::UniformSourceIterator::new(source, ch, std::num::NonZero::new(48000).unwrap());
+                    self.sink.append(uniform);
                 }
                 Err(e) => {
                     eprintln!("Failed to decode {path_str}: {e}");
