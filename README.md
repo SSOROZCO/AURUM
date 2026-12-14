@@ -30,6 +30,7 @@ Download `aurum_1.0.1_amd64.deb` from [Releases](https://github.com/SSOROZCO/AUR
 ```bash
 sudo dpkg -i aurum_1.0.1_amd64.deb
 aurum
+```
 
 ## Build from source
 
