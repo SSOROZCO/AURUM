@@ -157,14 +157,22 @@ impl App {
 
     /// Load a track into the audio player and update NowPlaying globals.
     fn load_track(&self, entry: &TrackEntry) -> bool {
+        // AURUM AISLAMIENTO v1.0.1: Slix original y DSD aislados.
+        // Al cambiar de tema, DSD se apaga por completo.
+        // FLAC/MP3 no heredan sample rate, FIR, ni estado del DSD anterior.
         self.sink.stop();
+        self.sink.clear();
+        // Flag: DSD solo activo durante un tema DSF/DFF
+        let mut dsd_active = false;
 
         let path_str = entry.path.as_str();
         // AURUM DSD streaming como VLC: no convierte todo antes, decodifica mientras suena.
         let lower = path_str.to_lowercase();
         if lower.ends_with(".dsf") || lower.ends_with(".dff") {
+            dsd_active = true;
             match crate::dsd::DsdStream::open(std::path::Path::new(path_str)) {
                 Ok(stream) => {
+                    // AURUM: DSD ya sale a 48kHz desde dsd.rs, el mixer nunca ve 176.4kHz
                     self.sink.append(stream);
                 }
                 Err(e) => {
@@ -196,11 +204,15 @@ impl App {
             np.set_format_text(SharedString::from(format));
             np.set_sample_rate_text(SharedString::from(rate));
             np.set_channels_text(SharedString::from(channels));
+            // DSD termina acá. Al próximo tema (FLAC/MP3), dsd_active vuelve a false y se usa camino original.
             return true;
         }
+        // Camino original slix: FLAC/MP3/M4A - DSD APAGADO, sin FIR, sin 176.4kHz
+        let _ = dsd_active; // DSD apagado en este camino
         match std::fs::File::open(path_str) {
             Ok(file) => match rodio::Decoder::try_from(file) {
                 Ok(source) => {
+                    // Camino original slix, el mixer resamplea solo según el rate del Decoder
                     self.sink.append(source);
                 }
                 Err(e) => {

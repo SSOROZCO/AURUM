@@ -30,7 +30,7 @@ pub fn parse_dsd_header(path: &Path) -> std::io::Result<DsdInfo> {
         block_size: block,
         sample_count,
         duration_secs: sample_count as f64 / sr as f64,
-        out_sample_rate: sr / ((sr / 176400).max(1)), // AUTO: DSD64->16, DSD128->32, DSD256->64, DSD512->128
+        out_sample_rate: 48000, // AURUM: DSD sale a 48kHz para el Player, nunca a 176.4kHz
     })
 }
 
@@ -204,6 +204,10 @@ pub struct DsdStream {
     total_samples: usize, // duración * out_rate * canales
     pending: VecDeque<f32>,
     finished: bool,
+    resample_phase: f64,
+    prev_l: f32, prev_r: f32,
+    cur_l: f32, cur_r: f32,
+    inited: bool,
 }
 
 impl DsdStream {
@@ -234,6 +238,10 @@ impl DsdStream {
             total_samples,
             pending: VecDeque::new(),
             finished: false,
+            resample_phase: 0.0,
+            prev_l: 0.0, prev_r: 0.0,
+            cur_l: 0.0, cur_r: 0.0,
+            inited: false,
         })
     }
 
@@ -284,29 +292,52 @@ impl DsdStream {
 impl Iterator for DsdStream {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
-        // Sacar un sample, con fade-in / fade-out para matar el POP del cambio auto
-        let raw = if let Some(v) = self.pending.pop_front() {
-            Some(v)
-        } else if self.finished {
-            return None;
-        } else if self.fill_one_pair() {
-            self.pending.pop_front()
-        } else {
-            // Se acabó el archivo pero puede quedar pending, si no, None
-            if let Some(v) = self.pending.pop_front() { Some(v) } else { return None; }
-        };
-        let v = raw?;
-        // Fade-in 30ms al arranque: 5292 samples a 176.4kHz (5292 = 176400*0.03)
-        // Fade-out 50ms al final: 8820 samples a 176.4kHz
-        // No se escucha como silencio, solo mata el corte seco
-        let mut gain = 1.0f32;
-        if self.samples_played < 5292 {
-            gain = self.samples_played as f32 / 5292.0;
-        } else if self.total_samples > 0 {
-            let remaining = self.total_samples.saturating_sub(self.samples_played);
-            if remaining < 8820 {
-                gain = remaining as f32 / 8820.0;
+        if let Some(v) = self.pending.pop_front() {
+            let mut gain = 1.0f32;
+            if self.samples_played < 1440 { gain = self.samples_played as f32 / 1440.0; }
+            else if self.total_samples > 0 {
+                let remaining = self.total_samples.saturating_sub(self.samples_played);
+                if remaining < 2400 { gain = remaining as f32 / 2400.0; }
             }
+            self.samples_played += 1;
+            return Some(v * gain);
+        }
+        if self.finished { return None; }
+        if !self.inited {
+            self.inited = true;
+            if !self.fill_one_pair() { return None; }
+            let l0 = self.pending.pop_front().unwrap_or(0.0);
+            let r0 = self.pending.pop_front().unwrap_or(0.0);
+            self.prev_l = l0; self.prev_r = r0;
+            self.cur_l = l0; self.cur_r = r0;
+            if self.fill_one_pair() {
+                let l1 = self.pending.pop_front().unwrap_or(l0);
+                let r1 = self.pending.pop_front().unwrap_or(r0);
+                self.prev_l = l0; self.prev_r = r0;
+                self.cur_l = l1; self.cur_r = r1;
+            }
+            self.resample_phase = 0.0;
+        }
+        let frac = self.resample_phase.fract() as f32;
+        let out_l = self.prev_l + (self.cur_l - self.prev_l) * frac;
+        let out_r = self.prev_r + (self.cur_r - self.prev_r) * frac;
+        self.resample_phase += 3.675;
+        while self.resample_phase >= 1.0 {
+            self.resample_phase -= 1.0;
+            self.prev_l = self.cur_l; self.prev_r = self.cur_r;
+            if !self.fill_one_pair() { self.finished = true; break; }
+            let l = self.pending.pop_front().unwrap_or(self.prev_l);
+            let r = self.pending.pop_front().unwrap_or(self.prev_r);
+            self.cur_l = l; self.cur_r = r;
+        }
+        self.pending.push_back(out_l);
+        self.pending.push_back(out_r);
+        let v = self.pending.pop_front()?;
+        let mut gain = 1.0f32;
+        if self.samples_played < 1440 { gain = self.samples_played as f32 / 1440.0; }
+        else if self.total_samples > 0 {
+            let remaining = self.total_samples.saturating_sub(self.samples_played);
+            if remaining < 2400 { gain = remaining as f32 / 2400.0; }
         }
         self.samples_played += 1;
         Some(v * gain)
@@ -319,7 +350,7 @@ impl Source for DsdStream {
         std::num::NonZero::new(self.info.channels as u16).unwrap_or(std::num::NonZero::new(2).unwrap())
     }
     fn sample_rate(&self) -> std::num::NonZero<u32> {
-        std::num::NonZero::new(self.info.out_sample_rate as u32).unwrap_or(std::num::NonZero::new(176400).unwrap())
+        std::num::NonZero::new(48000).unwrap()
     }
     fn total_duration(&self) -> Option<std::time::Duration> {
         Some(std::time::Duration::from_secs_f64(self.info.duration_secs))
