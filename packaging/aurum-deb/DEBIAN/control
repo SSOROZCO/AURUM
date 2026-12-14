@@ -1,0 +1,12 @@
+Package: aurum
+Version: 1.0.1
+Section: sound
+Priority: optional
+Architecture: amd64
+Maintainer: Sebas <macmini@Macmini7.0>
+Description: AURUM - Reproductor en Rust con DSD nativo
+ Reproductor de música en Rust + Slint, con un solo motor.
+ Soporte DSD64/128/256/512 automatico, streaming DSD-to-PCM,
+ salida 48kHz aislada, DSD apagado al usar FLAC/MP3,
+ onda liviana 0 CPU, fade anti-pop, optimizado para hardware viejo.
+ Sin VLC, sin ffmpeg.
