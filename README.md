@@ -51,7 +51,7 @@ aurum
 Ensure you have a recent Rust toolchain (`rustc` / `cargo`) installed:
 
 ```bash
-git clone [https://github.com/SSOROZCO/AURUM.git](https://github.com/SSOROZCO/AURUM.git)
+git clone https://github.com/SSOROZCO/AURUM.git
 cd AURUM
 cargo build --release
 ./target/release/slix-player
