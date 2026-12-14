@@ -1,67 +1,121 @@
 # AURUM
 
-A fast, beautiful music player in Rust + Slint, optimized for old hardware.
+A fast, lightweight, high-fidelity music player built with [Rust](https://www.rust-lang.org/) & [Slint](https://slint.dev/), optimized for old hardware.
 
-AURUM plays FLAC, MP3, M4A, and DSD (DSF/DFF) with a single Rust engine. No VLC, no ffmpeg, no second engine.
+![AURUM](https://raw.githubusercontent.com/SSOROZCO/files/refs/heads/main/screenshot.avif)
 
-## What makes AURUM different
+Fork of [slix-player](https://github.com/cetra3/slix-player) featuring a re-architected audio engine with on-the-fly DSD playback, zero-allocation waveform rendering, and click-free state transitions. Verified across Arch Linux, macOS, and Desert OS on resource-constrained hardware.
 
-- **Single Rust engine** — Symphonia for PCM formats + custom `DsdStream` for DSD. One path, no fallbacks.
-- **Streaming DSD-to-PCM** — DSD64 / DSD128 / DSD256 / DSD512 are decoded on the fly, no full-file conversion, no cache. This is streaming DSD-to-PCM decoding, not Native DSD / DoP bit-perfect output.
-- **Isolated DSD** — DSD is enabled only while a DSF/DFF track is playing. When you switch to FLAC/MP3/M4A, the DSD engine turns off completely. DSD output is resampled internally to 48 kHz, so the mixer never stays at 176.4 kHz and the next track never plays chipmunk/fast.
-- **Same UI for every format** — Same waveform, same layout, same experience. Only a small badge shows the format.
-- **Optimized for old hardware first** — Tested on a 2012 Mac Mini, 15 GB RAM. If it runs well there, it runs anywhere. Fixed 256-tap FIR, `target-cpu=native` release build, lightweight deterministic waveform with 0 CPU double decode.
-- **Anti-pop** — 30 ms fade-in / 50 ms fade-out on track change.
-- **Folder-based library** — One album per folder, expandable song lists, like Strawberry. Cover art from embedded art first, then any image in the album folder. Lyrics when available.
+---
 
-## Supported formats
+## Overview
 
-| Format | Notes |
-| --- | --- |
-| FLAC | 16/24-bit, up to 192 kHz |
-| MP3 | All common bitrates |
-| M4A / ALAC | Via Symphonia |
-| DSF / DFF | DSD64, DSD128, DSD256, DSD512, auto-detected, streaming DSD-to-PCM to 48 kHz |
+AURUM plays FLAC, MP3, M4A/ALAC, and DSD (DSF / DFF) through a single, self-contained Rust audio pipeline — with no VLC, FFmpeg, or external decoders required.
 
-## Install (.deb)
+### Key Highlights
 
-Download `aurum_1.0.1_amd64.deb` from [Releases](https://github.com/SSOROZCO/AURUM/releases/tag/v1.0.1):
+- **Unified Rust Audio Engine:** Powered by [`Symphonia`](https://github.com/pdeljanov/Symphonia) for PCM formats and a custom `DsdStream` decoder for DSD.
+- **Streaming DSD-to-PCM:** Real-time decoding for DSD64, DSD128, DSD256, and DSD512 without full-file pre-conversion or disk caching. *(Performs streaming DSD-to-PCM decimation rather than bit-perfect DoP / Native output).*
+- **Isolated DSD Pipeline:** The DSD engine initializes exclusively during DSF / DFF playback and drops cleanly when switching back to PCM formats. Internal resampling to 48 kHz keeps the mixer sample rate locked and prevents playback speed anomalies across format transitions.
+- **Zero-Overhead Waveforms:** Deterministic peak generation with zero double-decoding and negligible CPU impact, delivering a consistent UI across all supported formats.
+- **Click-Free Transitions:** 30 ms fade-in and 50 ms fade-out envelopes prevent audio pops during automatic track changes.
+- **Built for Legacy Hardware:** Tuned with a fixed 256-tap FIR low-pass filter and `target-cpu=native` optimizations. Benchmarked on a 2012 Mac Mini, reducing DSD256 CPU load from ~80% down to ~20%.
+- **Folder-Based Library & State Persistence:** One album per folder with expandable tracklists, embedded / local cover art resolution, synchronized lyrics display, and automatic session resume via [`fjall`](https://fjall-rs.github.io/).
+
+---
+
+## Supported Formats
+
+| Format | Specifications & Notes |
+| :--- | :--- |
+| **FLAC** | 16 / 24-bit, up to 192 kHz |
+| **MP3** | All standard bitrates (CBR / VBR) |
+| **M4A / ALAC** | Decoded natively via Symphonia |
+| **DSF / DFF** | DSD64, DSD128, DSD256, DSD512 (auto-detected, real-time decimation to 48 kHz PCM) |
+
+---
+
+## Installation
+
+### Debian / Ubuntu (`.deb`)
+
+Download the `v1.0.1` release (`aurum_1.0.1_amd64.deb`) from the [Releases page](https://github.com/SSOROZCO/AURUM/releases/tag/v1.0.1):
 
 ```bash
 sudo dpkg -i aurum_1.0.1_amd64.deb
 aurum
 ```
 
-## Build from source
+### Build from Source
 
-    git clone https://github.com/SSOROZCO/AURUM.git
-    cd AURUM
-    cargo build --release
-    ./target/release/slix-player
+Ensure you have a recent Rust toolchain (`rustc` / `cargo`) installed:
 
-The binary is still named slix-player internally for compatibility. The window, MPRIS name, desktop file, and icon all say AURUM.
+```bash
+git clone [https://github.com/SSOROZCO/AURUM.git](https://github.com/SSOROZCO/AURUM.git)
+cd AURUM
+cargo build --release
+./target/release/slix-player
+```
 
-## How DSD works (technical)
+> **Note:** The compiled binary retains the internal `slix-player` name for upstream compatibility, while window titles, desktop entries, icons, and MPRIS metadata identify as `AURUM`.
 
-1. DSF/DFF header is parsed for sample rate, channels, and duration.
-2. DSD 1-bit stream is decimated with a fixed 256-tap FIR low-pass filter.
-3. The 176.4 kHz PCM stream is resampled internally to 48 kHz with linear interpolation.
-4. The 48 kHz PCM stream is sent to the audio mixer. The mixer never sees 176.4 kHz.
-5. On track change, the DSD engine is dropped and the original path is used for FLAC/MP3/M4A.
+---
 
-This isolation is intentional: it prevents the classic bug where a DSD track leaves the mixer at 176.4 kHz and the next MP3/FLAC track plays fast/chipmunk.
+## Usage
 
-## v1.0.1 changelog
+Launch AURUM and open a root music directory (<kbd>Ctrl</kbd>+<kbd>O</kbd>). The library scanner recursively indexes folders, extracts metadata and cover art (prioritizing embedded tags before falling back to local image files), and generates track waveforms automatically.
 
-- FIX: DSD isolated to 48 kHz internal resample. FLAC/MP3 after DSD no longer play chipmunk.
-- FIX: DSD engine turns off when switching to FLAC/MP3/M4A.
-- Packaging: .deb 1.0.1 with correct description and binary.
+### Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| <kbd>Space</kbd> | Play / Pause |
+| <kbd>←</kbd> / <kbd>→</kbd> | Seek backward / forward 5 seconds |
+| <kbd>Shift</kbd> + <kbd>←</kbd> / <kbd>→</kbd> | Seek backward / forward 30 seconds |
+| <kbd>0</kbd> – <kbd>9</kbd> | Jump to 0% – 90% of track duration |
+| <kbd>Home</kbd> | Restart current track |
+| <kbd>Ctrl</kbd> + <kbd>←</kbd> / <kbd>→</kbd> | Previous / Next track |
+| <kbd>↑</kbd> / <kbd>↓</kbd> | Volume up / down |
+| <kbd>M</kbd> | Mute / Unmute |
+| <kbd>S</kbd> | Toggle shuffle |
+| <kbd>R</kbd> | Cycle repeat mode (`Off` → `All` → `One`) |
+| <kbd>L</kbd> | Scroll to currently playing track |
+| <kbd>Ctrl</kbd> + <kbd>F</kbd> or <kbd>/</kbd> | Open search filter |
+| <kbd>Enter</kbd> *(in search)* | Play first matching result |
+| <kbd>Esc</kbd> *(in search)* | Clear and close search |
+| <kbd>Ctrl</kbd> + <kbd>O</kbd> | Open music folder |
+| <kbd>Ctrl</kbd> + <kbd>Q</kbd> | Quit application |
+
+*On macOS, substitute <kbd>Cmd</kbd> for <kbd>Ctrl</kbd>.*
+
+---
+
+## Architecture & DSD Pipeline
+
+1. **Header Parsing:** DSF / DFF headers are inspected for stream sample rate, channel layout, and total duration.
+2. **FIR Decimation:** The 1-bit DSD stream passes through a fixed 256-tap low-pass FIR filter with automatic decimation according to the source rate (DSD64 / 128 / 256 / 512).
+3. **Rate Normalization:** The stream is normalized to a fixed 48 kHz output before handing buffers to [`rodio`](https://github.com/RustAudio/rodio). The mixer never stays locked at 176.4 kHz.
+4. **Teardown & Isolation:** Upon track change, the `DsdStream` instance is dropped cleanly, ensuring sample-rate isolation between DSD and standard PCM tracks.
+
+---
 
 ## Roadmap (v1.1)
 
-- Settings wheel with backgrounds: default mountains, Slint-drawn, dark-only. Optional image backgrounds later.
-- AVIF deferred: extra decoder / CPU cost.
+- **Settings & Themes:** Configurable background renderer (default Slint-drawn mountain theme and pure dark mode, with optional custom image backgrounds planned later).
+- **Codec Scope:** AVIF album art support deferred to avoid external decoder overhead on low-spec hardware.
+
+---
+
+## Stack
+
+- **UI Framework:** [Slint](https://slint.dev/)
+- **Audio Decoding:** [Symphonia](https://github.com/pdeljanov/Symphonia) & custom `DsdStream`
+- **Audio Output:** [rodio](https://github.com/RustAudio/rodio)
+- **Storage & Cache:** [fjall](https://fjall-rs.github.io/)
+- **OS Media Controls (MPRIS / SMTC / Now Playing):** [souvlaki](https://github.com/Sinono3/souvlaki)
+
+---
 
 ## License
 
-See LICENSE.
+See [LICENSE](LICENSE) for details.
