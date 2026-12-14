@@ -4,3 +4,5 @@
 *.log
 *.zip
 .DS_Store
+packaging/
+screenshot.png

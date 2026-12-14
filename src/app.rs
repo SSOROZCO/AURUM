@@ -160,6 +160,44 @@ impl App {
         self.sink.stop();
 
         let path_str = entry.path.as_str();
+        // AURUM DSD streaming como VLC: no convierte todo antes, decodifica mientras suena.
+        let lower = path_str.to_lowercase();
+        if lower.ends_with(".dsf") || lower.ends_with(".dff") {
+            match crate::dsd::DsdStream::open(std::path::Path::new(path_str)) {
+                Ok(stream) => {
+                    self.sink.append(stream);
+                }
+                Err(e) => {
+                    eprintln!("Failed DSD stream {path_str}: {e}");
+                    return false;
+                }
+            }
+            // Saltar el Decoder normal, ir directo a actualizar NowPlaying abajo
+            // Usamos un truco: marcamos que ya cargamos y seguimos después del match
+            // Para no duplicar código, hacemos return temprano con el tail duplicado abajo
+            // En realidad seguimos: ponemos un flag y salteamos el match con if/else
+            // Simplificado: retornamos true después de actualizar NowPlaying en el bloque de abajo
+            // -- este camino usa el mismo tail que el resto, ver abajo --
+            // Para lograrlo, envolvemos el resto en un bloque: lo hacemos con goto simulado
+            // Aquí simplemente seguimos al tail común usando una etiqueta manual:
+            // (Rust no tiene goto, así que duplicamos el tail mínimo)
+            self.current_peaks.borrow_mut().clear();
+            self.current_peaks_max.borrow_mut().clear();
+            *self.last_waveform_width.borrow_mut() = 0;
+            let window = self.window();
+            let np = window.global::<NowPlaying>();
+            np.set_path(entry.path.clone());
+            np.set_artist(entry.artist.clone());
+            np.set_title(entry.title.clone());
+            np.set_duration_secs(entry.duration_secs);
+            np.set_total_time_text(SharedString::from(format_duration_secs(entry.duration_secs as f64)));
+            let meta = self.db.get_track_meta(path_str).ok().flatten();
+            let (format, rate, channels) = tech_labels(path_str, meta.as_ref());
+            np.set_format_text(SharedString::from(format));
+            np.set_sample_rate_text(SharedString::from(rate));
+            np.set_channels_text(SharedString::from(channels));
+            return true;
+        }
         match std::fs::File::open(path_str) {
             Ok(file) => match rodio::Decoder::try_from(file) {
                 Ok(source) => {
