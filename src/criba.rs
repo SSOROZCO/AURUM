@@ -1,5 +1,5 @@
-// CRIBA v4: CIC orden 5 por momentos de byte (diezma a 176.4 kHz)
-//          + FIR polifasico Kaiser 40 fases -> 48 kHz
+// CRIBA: CIC orden 5 por momentos de byte (diezma a 176.4 kHz)
+//        + FIR polifasico Kaiser beta 11, 192 taps, 40 fases -> 48 kHz
 fn i0(x: f64) -> f64 {
     let (mut sum, mut term, mut k) = (1.0f64, 1.0f64, 1.0f64);
     loop {
@@ -11,7 +11,7 @@ fn i0(x: f64) -> f64 {
     sum
 }
 #[inline(always)]
-fn dot112(h: &[f32], c: &[f32]) -> f32 {
+fn dot192(h: &[f32], c: &[f32]) -> f32 {
     let mut a = [0.0f32; 8];
     for (hh, cc) in h.chunks_exact(8).zip(c.chunks_exact(8)) {
         for l in 0..8 { a[l] += hh[l] * cc[l]; }
@@ -28,7 +28,7 @@ pub struct Criba {
     gain: f32,
     msb_first: bool,
     moments: [[i32; 5]; 256],
-    phases: [[f32; 112]; 40],
+    phases: [[f32; 192]; 40],
     phase: usize,
     skip: usize,
 }
@@ -51,20 +51,20 @@ impl Criba {
                 }
             }
         }
-        let mut phases = [[0.0f32; 112]; 40];
+        let mut phases = [[0.0f32; 192]; 40];
         let fc = 24000.0f64 / 176400.0;
         for p in 0..40 {
             let frac = p as f64 / 40.0;
             let mut sum = 0.0f64;
-            for k in 0..112 {
-                let x = k as f64 - 56.0 - frac;
+            for k in 0..192 {
+                let x = k as f64 - 96.0 - frac;
                 let sinc = if x.abs() < 1e-9 { 1.0 } else { (2.0*std::f64::consts::PI*fc*x).sin() / (2.0*std::f64::consts::PI*fc*x) };
-                let r = ((k as f64 - frac) - 56.0) / 56.0;
-                let w = i0(8.0 * (1.0 - r*r).max(0.0).sqrt()) / i0(8.0);
+                let r = ((k as f64 - frac) - 96.0) / 96.0;
+                let w = i0(11.0 * (1.0 - r*r).max(0.0).sqrt()) / i0(11.0);
                 let c = 2.0*fc*sinc*w;
                 phases[p][k] = c as f32; sum += c;
             }
-            for k in 0..112 { phases[p][k] /= sum as f32; }
+            for k in 0..192 { phases[p][k] /= sum as f32; }
         }
         Self { hist:[0.0;1024], hpos:0, integ:[0;5], comb_prev:[0;5],
                byte_count:0, decim_bytes: decim_bits/8,
@@ -97,8 +97,8 @@ impl Criba {
         self.hpos += 1;
         if self.skip > 0 { self.skip -= 1; return None; }
         let coeff = &self.phases[self.phase];
-        let start = (self.hpos & 511) + 512 - 112;
-        let acc = dot112(&self.hist[start..start+112], coeff);
+        let start = (self.hpos & 511) + 512 - 192;
+        let acc = dot192(&self.hist[start..start+192], coeff);
         self.phase += 27;
         if self.phase >= 40 { self.phase -= 40; self.skip = 3; } else { self.skip = 2; }
         Some(acc * (26000.0/32768.0))
