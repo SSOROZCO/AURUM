@@ -277,10 +277,19 @@ export component EqBars inherits Rectangle {
 
     width: root.base.length * root.bar-width + (root.base.length - 1) * root.gap;
 
+    // Low-rate timer instead of animation-tick(): ~9 repaints/sec while
+    // playing, zero while paused. Decorative only, no audio analysis.
+    property <int> tick: 0;
+    Timer {
+        interval: 110ms;
+        running: root.playing;
+        triggered => { root.tick += 1; }
+    }
+
     for h[i] in root.base: Rectangle {
-        property <float> period: 900 + i * 170;
-        // TEST-CPU: EQ estatico, sin animation-tick() para no repintar a 60fps
-        property <float> level: h;
+        property <float> level: root.playing
+            ? 0.2 + 0.75 * (0.5 + 0.5 * sin((root.tick * (30 + i * 13) + i * 67) * 1deg))
+            : h * 0.5;
         x: i * (root.bar-width + root.gap);
         width: root.bar-width;
         height: root.height * self.level;
