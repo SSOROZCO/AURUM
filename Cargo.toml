@@ -1,6 +1,6 @@
 [package]
 name = "aurum"
-version = "1.0.3"
+version = "1.1.0"
 edition = "2024"
 license = "AGPL-3.0"
 description = "AURUM - a lightweight, folder-based hi-fi player with native DSD, built in Rust & Slint"
