@@ -89,7 +89,7 @@ impl Criba {
             i[3].wrapping_add(i[2].wrapping_mul(8)).wrapping_add(i[1].wrapping_mul(36)).wrapping_add(i[0].wrapping_mul(120)).wrapping_add(s[3] as i64),
             i[4].wrapping_add(i[3].wrapping_mul(8)).wrapping_add(i[2].wrapping_mul(36)).wrapping_add(i[1].wrapping_mul(120)).wrapping_add(i[0].wrapping_mul(330)).wrapping_add(s[4] as i64),
         ];
-        self.byte_count += 1;
+        self.byte_count = self.byte_count.wrapping_add(1);
         if self.byte_count < self.decim_bytes { return None; }
         self.byte_count = 0;
         let mut y = self.integ[4];
@@ -101,7 +101,7 @@ impl Criba {
         let v = y as f32 / self.gain;
         self.hist[self.hpos & 511] = v;
         self.hist[(self.hpos & 511) + 512] = v;
-        self.hpos += 1;
+        self.hpos = self.hpos.wrapping_add(1);
         if self.skip > 0 { self.skip -= 1; return None; }
         let coeff = &self.phases[self.phase];
         let start = (self.hpos & 511) + 512 - 192;
