@@ -16,7 +16,7 @@ AURUM plays FLAC, MP3, M4A/ALAC, and DSD (DSF / DFF) through a single, self-cont
 
 - **Unified Rust Audio Engine:** Powered by [`Symphonia`](https://github.com/pdeljanov/Symphonia) for PCM formats and a custom `DsdStream` decoder for DSD.
 - **Streaming DSD-to-PCM:** Real-time decoding for DSD64, DSD128, DSD256, and DSD512 without full-file pre-conversion or disk caching. *(Performs streaming DSD-to-PCM decimation rather than bit-perfect DoP / Native output).*
-- **Isolated DSD Pipeline:** The DSD engine initializes exclusively during DSF / DFF playback and drops cleanly when switching back to PCM formats. Internal resampling to 48 kHz keeps the mixer sample rate locked and prevents playback speed anomalies across format transitions.
+- **Isolated DSD Pipeline:** The DSD engine initializes exclusively during DSF / DFF playback and drops cleanly when switching back to PCM formats. Output is requested at 48 kHz (the typical PipeWire clock) and every source is normalized to the device's actual rate, keeping the output clock steady without extra session resampling and preventing playback speed anomalies across format transitions.
 - **Zero-Overhead Waveforms:** Deterministic peak generation with zero double-decoding and negligible CPU impact, delivering a consistent UI across all supported formats.
 - **Click-Free Transitions:** 30 ms fade-in and 50 ms fade-out envelopes prevent audio pops during automatic track changes.
 - **Built for Legacy Hardware:** Tuned with a fixed 256-tap FIR low-pass filter and `target-cpu=native` optimizations. Benchmarked on a 2012 Mac Mini, reducing DSD256 CPU load from ~80% down to ~20%.
@@ -31,7 +31,7 @@ AURUM plays FLAC, MP3, M4A/ALAC, and DSD (DSF / DFF) through a single, self-cont
 | **FLAC** | 16 / 24-bit, up to 192 kHz |
 | **MP3** | All standard bitrates (CBR / VBR) |
 | **M4A / ALAC** | Decoded natively via Symphonia |
-| **DSF / DFF** | DSD64, DSD128, DSD256, DSD512 (auto-detected, real-time decimation to 48 kHz PCM) |
+| **DSF / DFF** | DSD64, DSD128, DSD256, DSD512 (auto-detected, real-time decimation to the output device rate (48 kHz requested)) |
 
 ---
 
@@ -94,7 +94,7 @@ Launch AURUM and open a root music directory (<kbd>Ctrl</kbd>+<kbd>O</kbd>). The
 
 1. **Header Parsing:** DSF / DFF headers are inspected for stream sample rate, channel layout, and total duration.
 2. **FIR Decimation:** The 1-bit DSD stream passes through a fixed 256-tap low-pass FIR filter with automatic decimation according to the source rate (DSD64 / 128 / 256 / 512).
-3. **Rate Normalization:** The stream is normalized to a fixed 48 kHz output before handing buffers to [`rodio`](https://github.com/RustAudio/rodio). The mixer never stays locked at 176.4 kHz.
+3. **Rate Normalization:** The stream is normalized to the output device's actual sample rate (48 kHz requested, with fallback) before handing buffers to [`rodio`](https://github.com/RustAudio/rodio). The mixer never stays locked at 176.4 kHz. Output uses a 4096-frame buffer (~85 ms at 48 kHz) for stability on resource-constrained hardware, falling back to the default sink if a device rejects it.
 4. **Teardown & Isolation:** Upon track change, the `DsdStream` instance is dropped cleanly, ensuring sample-rate isolation between DSD and standard PCM tracks.
 
 ---
