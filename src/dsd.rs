@@ -281,10 +281,9 @@ impl DsdStream {
             acc_l += self.hist_l[idx] * self.coeff[k];
             acc_r += self.hist_r[idx] * self.coeff[k];
         }
-        let v_l = (acc_l * 26000.0).clamp(-32767.0, 32767.0) as i16;
-        let v_r = (acc_r * 26000.0).clamp(-32767.0, 32767.0) as i16;
-        self.pending.push_back(v_l as f32 / 32768.0);
-        self.pending.push_back(v_r as f32 / 32768.0);
+        // Sin cuantizar a 16 bits: misma ganancia, salida f32 directa
+        self.pending.push_back((acc_l * (26000.0 / 32768.0)).clamp(-1.0, 1.0));
+        self.pending.push_back((acc_r * (26000.0 / 32768.0)).clamp(-1.0, 1.0));
         true
     }
 }
