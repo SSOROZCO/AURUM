@@ -11,14 +11,19 @@ pub struct DsdInfo {
     pub sample_count: u64,
     pub duration_secs: f64,
     pub out_sample_rate: usize,
+    pub data_offset: u64,
+    pub is_dff: bool,
 }
 
 pub fn parse_dsd_header(path: &Path) -> std::io::Result<DsdInfo> {
     let mut f = File::open(path)?;
     let mut hdr = [0u8; 92];
     f.read_exact(&mut hdr)?;
+    if &hdr[0..4] == b"FRM8" {
+        return parse_dff_header(&mut f);
+    }
     if &hdr[0..4] != b"DSD " {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "no es DSF"));
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "no es DSF ni DFF"));
     }
     let channels = u32::from_le_bytes(hdr[52..56].try_into().unwrap()) as usize;
     let sr = u32::from_le_bytes(hdr[56..60].try_into().unwrap()) as usize;
@@ -31,6 +36,72 @@ pub fn parse_dsd_header(path: &Path) -> std::io::Result<DsdInfo> {
         sample_count,
         duration_secs: sample_count as f64 / sr as f64,
         out_sample_rate: 48000, // AURUM: DSD sale a 48kHz para el Player, nunca a 176.4kHz
+        data_offset: 92,
+        is_dff: false,
+    })
+}
+
+/// DFF (DSDIFF): chunks big-endian FRM8 / PROP / FS / CHNL / CMPR / DSD.
+/// Datos entrelazados por byte entre canales, bit mas significativo primero.
+fn parse_dff_header(f: &mut File) -> std::io::Result<DsdInfo> {
+    fn be_u64(b: &[u8]) -> u64 { u64::from_be_bytes(b.try_into().unwrap()) }
+    fn be_u32(b: &[u8]) -> u32 { u32::from_be_bytes(b.try_into().unwrap()) }
+    fn be_u16(b: &[u8]) -> u16 { u16::from_be_bytes(b.try_into().unwrap()) }
+    let mut sr = 0usize;
+    let mut channels = 0usize;
+    let mut data_offset = 0u64;
+    let mut data_size = 0u64;
+    f.seek(SeekFrom::Start(16))?; // FRM8 + tamano + "DSD "
+    loop {
+        let mut head = [0u8; 12];
+        if f.read_exact(&mut head).is_err() { break; }
+        let id = &head[0..4];
+        let size = be_u64(&head[4..12]);
+        let body = f.stream_position()?;
+        if id == b"DSD " {
+            data_offset = body;
+            data_size = size;
+            break;
+        } else if id == b"PROP" {
+            let mut typ = [0u8; 4];
+            f.read_exact(&mut typ)?;
+            let mut left = size.saturating_sub(4);
+            while left >= 12 {
+                let mut sh = [0u8; 12];
+                f.read_exact(&mut sh)?;
+                let ssize = be_u64(&sh[4..12]);
+                let sbody = f.stream_position()?;
+                match &sh[0..4] {
+                    b"FS  " => { let mut b = [0u8; 4]; f.read_exact(&mut b)?; sr = be_u32(&b) as usize; }
+                    b"CHNL" => { let mut b = [0u8; 2]; f.read_exact(&mut b)?; channels = be_u16(&b) as usize; }
+                    b"CMPR" => {
+                        let mut b = [0u8; 4]; f.read_exact(&mut b)?;
+                        if &b != b"DSD " {
+                            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "DFF comprimido DST no soportado"));
+                        }
+                    }
+                    _ => {}
+                }
+                let next = sbody + ssize + (ssize % 2);
+                f.seek(SeekFrom::Start(next))?;
+                left = left.saturating_sub(12 + ssize + (ssize % 2));
+            }
+        }
+        f.seek(SeekFrom::Start(body + size + (size % 2)))?;
+    }
+    if sr == 0 || channels == 0 || data_offset == 0 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "DFF incompleto"));
+    }
+    let sample_count = data_size / channels as u64 * 8;
+    Ok(DsdInfo {
+        sample_rate: sr,
+        channels,
+        block_size: 4096,
+        sample_count,
+        duration_secs: sample_count as f64 / sr as f64,
+        out_sample_rate: 48000,
+        data_offset,
+        is_dff: true,
     })
 }
 
@@ -102,11 +173,11 @@ impl DsdStream {
     pub fn open(path: &Path) -> std::io::Result<Self> {
         let info = parse_dsd_header(path)?;
         let mut file = File::open(path)?;
-        file.seek(SeekFrom::Start(92))?;
+        file.seek(SeekFrom::Start(info.data_offset))?;
         let decimation = dsd_decimation(info.sample_rate);
         let coeff = fir_coeffs(info.sample_rate, 256); // FIX CPU: 256 taps fijo, 80% -> 40% CPU
         let taps = coeff.len();
-        let block_buf = vec![0u8; info.block_size * info.channels.max(1)];
+        let block_buf = vec![0u8; if info.is_dff { 8192 } else { info.block_size * info.channels.max(1) }];
         let total_samples = ((info.duration_secs * info.out_sample_rate as f64) as usize) * info.channels.max(1);
         Ok(Self {
             file,
@@ -138,6 +209,25 @@ impl DsdStream {
         // OJO: block_pos es índice DENTRO del canal (0..block_size), no hasta 2*block_size.
         // Si no, se mezclan L y R y suena a Pac-Man.
         for _ in 0..self.decimation {
+            if self.info.is_dff {
+                if self.block_pos + 1 >= self.block_len {
+                    match self.file.read(&mut self.block_buf) {
+                        Ok(0) => { self.finished = true; return false; }
+                        Ok(n) => { self.block_len = n; self.block_pos = 0; self.bit_pos = 0; }
+                        Err(_) => { self.finished = true; return false; }
+                    }
+                    if self.block_len < 2 { self.finished = true; return false; }
+                }
+                let b_l = self.block_buf[self.block_pos];
+                let b_r = self.block_buf[self.block_pos + 1];
+                let shift = 7 - self.bit_pos;
+                self.hist_l[self.hist_idx] = if (b_l >> shift) & 1 == 1 { 1.0 } else { -1.0 };
+                self.hist_r[self.hist_idx] = if (b_r >> shift) & 1 == 1 { 1.0 } else { -1.0 };
+                self.hist_idx = (self.hist_idx + 1) % self.coeff.len();
+                self.bit_pos += 1;
+                if self.bit_pos >= 8 { self.bit_pos = 0; self.block_pos += 2; }
+                continue;
+            }
             if self.block_pos >= self.info.block_size {
                 // Leer siguiente bloque
                 match self.file.read(&mut self.block_buf) {
