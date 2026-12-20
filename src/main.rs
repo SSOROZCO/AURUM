@@ -17,6 +17,20 @@ use std::rc::Rc;
 
 slint::include_modules!();
 
+fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let backend = i_slint_backend_winit::Backend::builder()
         .with_window_attributes_hook(|attrs| {
@@ -26,16 +40,26 @@ fn main() -> Result<()> {
     slint::platform::set_platform(Box::new(backend))?;
     slint::set_xdg_app_id("aurum")?;
 
-    let db_dir = dirs::state_dir()
+    let state_base = dirs::state_dir()
         .or_else(|| dirs::data_local_dir())
-        .expect("could not determine data directory")
-        .join("slix-player");
+        .expect("could not determine data directory");
+    let db_dir = state_base.join("aurum");
+
+    // One-time migration from the slix-player state dir: copy, never move,
+    // so the old data stays untouched as a fallback.
+    if !db_dir.join("aurum.db").exists() {
+        let old_db = state_base.join("slix-player").join("slix-player.db");
+        if old_db.exists() {
+            eprintln!("AURUM: migrating state from {}", old_db.display());
+            copy_dir_all(&old_db, &db_dir.join("aurum.db"))?;
+        }
+    }
 
     std::fs::create_dir_all(&db_dir)?;
 
     eprintln!("reading db from {}", db_dir.display());
 
-    let db = std::sync::Arc::new(TrackDatabase::open(db_dir.join("slix-player.db"))?);
+    let db = std::sync::Arc::new(TrackDatabase::open(db_dir.join("aurum.db"))?);
 
     let saved_state = db
         .get_player_state()

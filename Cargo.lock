@@ -527,6 +527,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurum"
+version = "1.0.3"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "bincode",
+ "chrono",
+ "dirs",
+ "fjall",
+ "i-slint-backend-winit",
+ "image",
+ "rayon",
+ "rfd",
+ "rodio",
+ "serde",
+ "slint",
+ "slint-build",
+ "souvlaki",
+ "symphonia",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4955,28 +4977,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "spin_on",
-]
-
-[[package]]
-name = "slix-player"
-version = "1.0.3"
-dependencies = [
- "anyhow",
- "async-channel",
- "bincode",
- "chrono",
- "dirs",
- "fjall",
- "i-slint-backend-winit",
- "image",
- "rayon",
- "rfd",
- "rodio",
- "serde",
- "slint",
- "slint-build",
- "souvlaki",
- "symphonia",
 ]
 
 [[package]]

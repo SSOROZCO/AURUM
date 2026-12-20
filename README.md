@@ -54,10 +54,10 @@ Ensure you have a recent Rust toolchain (`rustc` / `cargo`) installed:
 git clone https://github.com/SSOROZCO/AURUM.git
 cd AURUM
 cargo build --release
-./target/release/slix-player
+./target/release/aurum
 ```
 
-> **Note:** The compiled binary retains the internal `slix-player` name for upstream compatibility, while window titles, desktop entries, icons, and MPRIS metadata identify as `AURUM`.
+> **Note:** Since 1.0.3 the binary, state directory (`~/.local/state/aurum`), desktop entry, and MPRIS identity are all `aurum`. Existing slix-player state is migrated automatically on first launch; the original data is left untouched.
 
 ---
 

@@ -23,7 +23,7 @@ pub struct MprisTrackInfo<'a> {
 impl MprisControls {
     pub fn init(weak: slint::Weak<AppWindow>) -> Result<Self> {
         let config = PlatformConfig {
-            dbus_name: "slix_player",
+            dbus_name: "aurum",
             display_name: "AURUM",
             hwnd: None,
         };
@@ -71,7 +71,7 @@ impl MprisControls {
                 let mut hasher = DefaultHasher::new();
                 info.path.hash(&mut hasher);
                 let filename = format!("cover-{:016x}.img", hasher.finish());
-                let cover_path = cache_dir.join("slix-player").join(filename);
+                let cover_path = cache_dir.join("aurum").join(filename);
                 if let Some(parent) = cover_path.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }

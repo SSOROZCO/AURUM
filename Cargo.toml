@@ -1,10 +1,11 @@
 [package]
-name = "slix-player"
+name = "aurum"
 version = "1.0.3"
 edition = "2024"
 license = "AGPL-3.0"
-description = "A lightweight music player built with Rust & Slint"
-repository = "https://github.com/cetra3/slix-player"
+description = "AURUM - a lightweight, folder-based hi-fi player with native DSD, built in Rust & Slint"
+authors = ["Orozco Sergio Sebastián"]
+repository = "https://github.com/SSOROZCO/AURUM"
 readme = "README.md"
 build = "build.rs"
 
