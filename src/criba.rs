@@ -1,0 +1,106 @@
+// CRIBA v4: CIC orden 5 por momentos de byte (diezma a 176.4 kHz)
+//          + FIR polifasico Kaiser 40 fases -> 48 kHz
+fn i0(x: f64) -> f64 {
+    let (mut sum, mut term, mut k) = (1.0f64, 1.0f64, 1.0f64);
+    loop {
+        term *= (x*x/4.0) / (k*k);
+        sum += term;
+        if term < 1e-15 * sum { break; }
+        k += 1.0;
+    }
+    sum
+}
+#[inline(always)]
+fn dot112(h: &[f32], c: &[f32]) -> f32 {
+    let mut a = [0.0f32; 8];
+    for (hh, cc) in h.chunks_exact(8).zip(c.chunks_exact(8)) {
+        for l in 0..8 { a[l] += hh[l] * cc[l]; }
+    }
+    ((a[0] + a[4]) + (a[1] + a[5])) + ((a[2] + a[6]) + (a[3] + a[7]))
+}
+pub struct Criba {
+    hist: [f32; 1024],
+    hpos: usize,
+    integ: [i64; 5],
+    comb_prev: [i64; 5],
+    byte_count: usize,
+    decim_bytes: usize, // DSD64=2, DSD128=4, DSD256=8
+    gain: f32,
+    msb_first: bool,
+    moments: [[i32; 5]; 256],
+    phases: [[f32; 112]; 40],
+    phase: usize,
+    skip: usize,
+}
+impl Criba {
+    pub fn new(sr: usize, msb_first: bool) -> Self {
+        let decim_bits = sr / 176400;
+        // momentos: S_k(byte) = suma_i x_i * C(8-i+k-2, k-1), x_i = +/-1, i=0 primer bit
+        let comb = |n: i32, k: i32| -> i32 {
+            if k < 0 || k > n { return 0; }
+            let (mut r, mut i) = (1i32, 0i32);
+            while i < k { r = r * (n - i) / (i + 1); i += 1; }
+            r
+        };
+        let mut moments = [[0i32; 5]; 256];
+        for b in 0..256usize {
+            for i in 0..8i32 {
+                let x: i32 = if (b >> i) & 1 == 1 { 1 } else { -1 };
+                for k in 1..=5i32 {
+                    moments[b][(k-1) as usize] += x * if k == 1 { 1 } else { comb(8 - i + k - 2, k - 1) };
+                }
+            }
+        }
+        let mut phases = [[0.0f32; 112]; 40];
+        let fc = 24000.0f64 / 176400.0;
+        for p in 0..40 {
+            let frac = p as f64 / 40.0;
+            let mut sum = 0.0f64;
+            for k in 0..112 {
+                let x = k as f64 - 56.0 - frac;
+                let sinc = if x.abs() < 1e-9 { 1.0 } else { (2.0*std::f64::consts::PI*fc*x).sin() / (2.0*std::f64::consts::PI*fc*x) };
+                let r = ((k as f64 - frac) - 56.0) / 56.0;
+                let w = i0(8.0 * (1.0 - r*r).max(0.0).sqrt()) / i0(8.0);
+                let c = 2.0*fc*sinc*w;
+                phases[p][k] = c as f32; sum += c;
+            }
+            for k in 0..112 { phases[p][k] /= sum as f32; }
+        }
+        Self { hist:[0.0;1024], hpos:0, integ:[0;5], comb_prev:[0;5],
+               byte_count:0, decim_bytes: decim_bits/8,
+               gain: (decim_bits as i64).pow(5) as f32,
+               msb_first, moments, phases, phase:0, skip:0 }
+    }
+    pub fn push_byte(&mut self, b: u8) -> Option<f32> {
+        let b = if self.msb_first { b.reverse_bits() } else { b };
+        let s = self.moments[b as usize];
+        let i = self.integ;
+        self.integ = [
+            i[0].wrapping_add(s[0] as i64),
+            i[1].wrapping_add(i[0].wrapping_mul(8)).wrapping_add(s[1] as i64),
+            i[2].wrapping_add(i[1].wrapping_mul(8)).wrapping_add(i[0].wrapping_mul(36)).wrapping_add(s[2] as i64),
+            i[3].wrapping_add(i[2].wrapping_mul(8)).wrapping_add(i[1].wrapping_mul(36)).wrapping_add(i[0].wrapping_mul(120)).wrapping_add(s[3] as i64),
+            i[4].wrapping_add(i[3].wrapping_mul(8)).wrapping_add(i[2].wrapping_mul(36)).wrapping_add(i[1].wrapping_mul(120)).wrapping_add(i[0].wrapping_mul(330)).wrapping_add(s[4] as i64),
+        ];
+        self.byte_count += 1;
+        if self.byte_count < self.decim_bytes { return None; }
+        self.byte_count = 0;
+        let mut y = self.integ[4];
+        for st in 0..5 {
+            let d = y.wrapping_sub(self.comb_prev[st]);
+            self.comb_prev[st] = y;
+            y = d;
+        }
+        let v = y as f32 / self.gain;
+        self.hist[self.hpos & 511] = v;
+        self.hist[(self.hpos & 511) + 512] = v;
+        self.hpos += 1;
+        if self.skip > 0 { self.skip -= 1; return None; }
+        let coeff = &self.phases[self.phase];
+        let start = (self.hpos & 511) + 512 - 112;
+        let acc = dot112(&self.hist[start..start+112], coeff);
+        self.phase += 27;
+        if self.phase >= 40 { self.phase -= 40; self.skip = 3; } else { self.skip = 2; }
+        Some(acc * (26000.0/32768.0))
+    }
+}
