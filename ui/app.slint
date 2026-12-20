@@ -1,6 +1,7 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { TopBar } from "top_bar.slint";
+import { SettingsPanel } from "settings.slint";
 import { NowPlayingView } from "now_playing.slint";
 import { PlayerBar } from "player_bar.slint";
 import { EqBars } from "controls.slint";
@@ -18,6 +19,9 @@ export component AppWindow inherits Window {
     out property <float> waveform-area-width: now-playing.waveform-width / 1px;
 
     callback load-folder();
+    callback open-url(string);
+    in property <string> app-version;
+    property <bool> show-settings: false;
     callback scroll-to-track(int);
 
     default-font-family: "Geist";
@@ -68,6 +72,7 @@ export component AppWindow inherits Window {
                 toggle-maximize => { root.maximized = !root.maximized; }
                 close => { root.hide(); }
                 release-focus => { key-handler.focus(); }
+                open-settings => { root.show-settings = true; }
             }
 
             HorizontalLayout {
@@ -113,6 +118,14 @@ export component AppWindow inherits Window {
         }
     }
 
+    if root.show-settings: SettingsPanel {
+        width: 100%;
+        height: 100%;
+        app-version: root.app-version;
+        close => { root.show-settings = false; key-handler.focus(); }
+        open-url(url) => { root.open-url(url); }
+    }
+
     scroll-to-track(index) => {
         queue.scroll-to-track(index);
     }
@@ -127,8 +140,14 @@ export component AppWindow inherits Window {
             // Letter and digit shortcuts only fire without Ctrl/Alt/Meta so they
             // don't swallow other combinations.
             let plain = !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta;
+            // Settings open: Esc closes, every other shortcut is swallowed.
+            if (root.show-settings) {
+                if (event.text == Key.Escape) {
+                    root.show-settings = false;
+                }
+                accept
             // Ctrl+F or /: focus the search field.
-            if ((event.modifiers.control && (event.text == "f" || event.text == "F")) || (plain && event.text == "/")) {
+            } else if ((event.modifiers.control && (event.text == "f" || event.text == "F")) || (plain && event.text == "/")) {
                 top-bar.focus-search();
                 accept
             // Ctrl+O: open a music folder.

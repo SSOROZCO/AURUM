@@ -4959,7 +4959,7 @@ dependencies = [
 
 [[package]]
 name = "slix-player"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "async-channel",

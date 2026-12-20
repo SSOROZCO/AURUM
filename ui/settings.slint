@@ -1,0 +1,174 @@
+import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+component Link inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    width: t.preferred-width;
+    height: 20px;
+    t := Text {
+        x: 0;
+        width: parent.width;
+        horizontal-alignment: left;
+        text: root.label;
+        color: ta.has-hover ? Theme.gold-bright : Theme.gold;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Row inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> desc;
+    in property <string> url;
+    callback open-url(string);
+    spacing: 12px;
+    Rectangle {
+        width: 110px;
+        height: 20px;
+        Text {
+            x: 0;
+            width: parent.width;
+            horizontal-alignment: left;
+            text: root.name;
+            color: row-ta.has-hover ? Theme.gold-bright : Theme.text-primary;
+            font-size: 13px;
+            font-weight: 700;
+        }
+        row-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open-url(root.url); }
+        }
+    }
+    Text {
+        text: root.desc;
+        color: Theme.text-secondary;
+        font-size: 13px;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+    }
+}
+
+export component SettingsPanel inherits Rectangle {
+    in property <string> app-version;
+    callback close();
+    callback open-url(string);
+
+    background: #00000099;
+    TouchArea { clicked => { root.close(); } }
+
+    Rectangle {
+        width: min(520px, parent.width - 32px);
+        height: min(620px, parent.height - 32px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 16px;
+        background: Theme.bg-panel;
+        border-width: 1px;
+        border-color: Theme.line-strong;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: #000000cc;
+        clip: true;
+        TouchArea { }
+
+        ScrollView {
+            width: 100%;
+            height: 100%;
+            VerticalLayout {
+                padding: 36px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    Text {
+                        text: "About";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        letter-spacing: 3px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        width: 28px; height: 28px; border-radius: 6px;
+                        background: close-ta.has-hover ? Theme.hover-fill : transparent;
+                        Image {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 12px; height: 12px;
+                            source: @image-url("icons/xmark.svg");
+                            colorize: Theme.text-secondary;
+                            image-fit: contain;
+                        }
+                        close-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.close(); }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "AURUM";
+                    color: Theme.gold;
+                    font-size: 24px;
+                    font-weight: 700;
+                    letter-spacing: 4px;
+                }
+                Text {
+                    text: "Version " + root.app-version + " · A lightweight, folder-based hi-fi player for Linux.";
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+
+                Rectangle { height: 1px; background: Theme.line; }
+
+                Text {
+                    text: "Developed by Orozco Sergio Sebastián";
+                    color: Theme.text-primary;
+                    font-size: 14px;
+                    font-weight: 700;
+                }
+                Link {
+                    label: "github.com/SSOROZCO/AURUM";
+                    clicked => { root.open-url("https://github.com/SSOROZCO/AURUM"); }
+                }
+
+                Rectangle { height: 6px; }
+                Text {
+                    text: "BUILT IN RUST";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    letter-spacing: 3px;
+                }
+                Row { name: "Rust"; desc: "The language AURUM is written in"; url: "https://www.rust-lang.org"; open-url(u) => { root.open-url(u); } }
+                Row { name: "Slint"; desc: "Native interface, no web engine"; url: "https://slint.dev"; open-url(u) => { root.open-url(u); } }
+                Row { name: "Symphonia"; desc: "FLAC, MP3, M4A and more, decoded in Rust"; url: "https://github.com/pdeljanov/Symphonia"; open-url(u) => { root.open-url(u); } }
+                Row { name: "DSF / DFF"; desc: "DSD decoding written for AURUM, single audio pipeline"; url: "https://github.com/SSOROZCO/AURUM"; open-url(u) => { root.open-url(u); } }
+                Row { name: "rodio"; desc: "Audio output at the device rate"; url: "https://github.com/RustAudio/rodio"; open-url(u) => { root.open-url(u); } }
+                Row { name: "fjall"; desc: "Folder cache, opens at light speed"; url: "https://fjall-rs.github.io"; open-url(u) => { root.open-url(u); } }
+                Row { name: "souvlaki"; desc: "Media keys and system Now Playing (MPRIS / SMTC)"; url: "https://github.com/Sinono3/souvlaki"; open-url(u) => { root.open-url(u); } }
+
+                Rectangle { height: 1px; background: Theme.line; }
+
+                Text {
+                    text: "AURUM grew from slix-player by cetra3. The original engine and its spirit live on here, extended with DSD support and a new face.";
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                Link {
+                    label: "github.com/cetra3/slix-player";
+                    clicked => { root.open-url("https://github.com/cetra3/slix-player"); }
+                }
+                Text {
+                    text: "Free software under the AGPL-3.0 license.";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                }
+            }
+        }
+    }
+}

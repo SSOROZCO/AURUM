@@ -619,6 +619,7 @@ impl App {
 
     pub fn register_all(self: &Rc<Self>) {
         self.register_load_folder();
+        self.register_open_url();
         self.register_track_selected();
         self.register_play_pause();
         self.register_volume_changed();
@@ -658,6 +659,19 @@ impl App {
                 app.scan_folder(folder);
             })
             .unwrap();
+        });
+    }
+
+    fn register_open_url(self: &Rc<Self>) {
+        self.window()
+            .set_app_version(env!("CARGO_PKG_VERSION").into());
+        self.window().on_open_url(|url| {
+            let url = url.to_string();
+            std::thread::spawn(move || {
+                let _ = std::process::Command::new("xdg-open")
+                    .arg(&url)
+                    .status();
+            });
         });
     }
 
