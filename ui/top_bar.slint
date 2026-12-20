@@ -36,6 +36,7 @@ export component TopBar inherits Rectangle {
     // Hand keyboard focus back to the window's shortcut handler.
     callback release-focus();
     callback open-settings();
+    callback open-config();
 
     public function focus-search() {
         search-input.focus();
@@ -102,6 +103,23 @@ export component TopBar inherits Rectangle {
                 set-ta := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.open-settings(); }
+                }
+            }
+
+            Rectangle {
+                width: cfg-text.preferred-width;
+                cfg-text := Text {
+                    x: 0;
+                    width: parent.width;
+                    horizontal-alignment: left;
+                    text: "Settings";
+                    color: cfg-ta.has-hover ? Theme.gold-bright : Theme.text-secondary;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                cfg-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-config(); }
                 }
             }
         }

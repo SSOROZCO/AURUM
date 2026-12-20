@@ -620,6 +620,7 @@ impl App {
     pub fn register_all(self: &Rc<Self>) {
         self.register_load_folder();
         self.register_open_url();
+        self.register_background();
         self.register_track_selected();
         self.register_play_pause();
         self.register_volume_changed();
@@ -672,6 +673,146 @@ impl App {
                     .arg(&url)
                     .status();
             });
+        });
+    }
+
+    fn apply_background(&self, path: Option<&str>) {
+        let window = self.window();
+        // Pure dark: do not decode what will not be seen. Old PCs thank us.
+        // The name still updates so Settings shows the chosen image.
+        if self.db.get_pure_dark() {
+            window.set_use_custom_background(false);
+            window.set_custom_background(slint::Image::default());
+            let name = path
+                .and_then(|p| std::path::Path::new(p).file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            window.set_background_name(name.into());
+            return;
+        }
+        // Decode and shrink to at most 1920px wide: a huge photo would
+        // otherwise live in RAM/GPU at full size (width*height*4 bytes)
+        // and slow every redraw. The user's file is never touched.
+        let load = |p: &str| {
+            let img = image::open(p).ok()?;
+            // Glass blur: shrink hard, blur the tiny version, GPU stretches it back.
+            let glass = self.db.get_glass_level();
+            let img = if glass > 0 {
+                {
+                    // macOS vibrancy: saturate and lift, never darken.
+                    // Dream: tiny and washed. Clear: bigger, shapes survive.
+                    let (size, sigma, sat_f, bright) = if glass == 2 {
+                        (768, 2.0, 1.15, 1.03)
+                    } else {
+                        (320, 6.0, 1.4, 1.08)
+                    };
+                    let mut rgba = img.thumbnail(size, size).blur(sigma).to_rgba8();
+                    for px in rgba.pixels_mut() {
+                        let [r, g, b, a] = px.0;
+                        let lum = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+                        let sat = |c: u8| {
+                            ((lum + (c as f32 - lum) * sat_f) * bright).clamp(0.0, 255.0) as u8
+                        };
+                        px.0 = [sat(r), sat(g), sat(b), a];
+                    }
+                    image::DynamicImage::ImageRgba8(rgba)
+                }
+            } else if img.width() > 1920 {
+                img.thumbnail(1920, 1920)
+            } else {
+                img
+            };
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                rgba.as_raw(),
+                w,
+                h,
+            );
+            Some(slint::Image::from_rgba8(buffer))
+        };
+        match path.and_then(|p| load(p).map(|img| (p, img))) {
+            Some((p, img)) => {
+                window.set_custom_background(img);
+                window.set_use_custom_background(true);
+                let name = std::path::Path::new(p)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| p.to_string());
+                window.set_background_name(name.into());
+            }
+            None => {
+                window.set_use_custom_background(false);
+                window.set_background_name("".into());
+            }
+        }
+    }
+
+    fn register_background(self: &Rc<Self>) {
+        // Restore the saved background, if any and still readable.
+        let saved = self.db.get_background();
+        self.window().set_glass_level(self.db.get_glass_level() as i32);
+        self.window().set_dim_level(self.db.get_dim_level() as i32);
+        self.window().set_pure_dark(self.db.get_pure_dark());
+        let rate = self.output_rate;
+        let status = if rate % 1000 == 0 {
+            format!("{} kHz", rate / 1000)
+        } else {
+            format!("{} Hz", rate)
+        };
+        self.window().set_output_status(status.into());
+        self.apply_background(saved.as_deref());
+
+        let app = self.clone();
+        self.window().on_choose_background(move || {
+            let app = app.clone();
+            slint::spawn_local(async move {
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Choose background image")
+                    .add_filter("Images", &["jpg", "jpeg", "png", "webp", "bmp"]);
+                let Some(file) = dialog.pick_file().await else {
+                    return;
+                };
+                let path = file.path().to_string_lossy().to_string();
+                if image::open(file.path()).is_ok() {
+                    let _ = app.db.put_background(Some(&path));
+                    app.apply_background(Some(&path));
+                }
+            })
+            .unwrap();
+        });
+
+        let app = self.clone();
+        self.window().on_set_glass(move |level| {
+            let level = level.clamp(0, 2) as u8;
+            let _ = app.db.put_glass_level(level);
+            app.window().set_glass_level(level as i32);
+            let saved = app.db.get_background();
+            app.apply_background(saved.as_deref());
+        });
+
+        let app = self.clone();
+        self.window().on_set_dim(move |level| {
+            let level = level.clamp(0, 2) as u8;
+            let _ = app.db.put_dim_level(level);
+            app.window().set_dim_level(level as i32);
+        });
+
+        let app = self.clone();
+        self.window().on_toggle_pure_dark(move || {
+            let on = !app.db.get_pure_dark();
+            let _ = app.db.put_pure_dark(on);
+            app.window().set_pure_dark(on);
+            // Re-apply either way: frees the texture when turning on,
+            // decodes the image only now when turning off.
+            let saved = app.db.get_background();
+            app.apply_background(saved.as_deref());
+        });
+
+        let app = self.clone();
+        self.window().on_reset_background(move || {
+            let _ = app.db.put_background(None);
+            app.apply_background(None);
         });
     }
 

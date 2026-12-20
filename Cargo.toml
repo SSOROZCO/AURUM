@@ -13,7 +13,7 @@ build = "build.rs"
 slint = { version = "1.18", features = ["unstable-winit-030"] }
 symphonia = { version = "0.5", features = ["all"] }
 rodio = { version = "0.22.2", features = ["symphonia-mp3", "symphonia-flac", "symphonia-vorbis", "symphonia-wav", "symphonia-isomp4", "symphonia-aac"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 anyhow = "1"
 dirs = "6"
 fjall = "3.1.4"

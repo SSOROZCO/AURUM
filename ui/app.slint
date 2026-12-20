@@ -1,7 +1,7 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { TopBar } from "top_bar.slint";
-import { SettingsPanel } from "settings.slint";
+import { SettingsPanel, ConfigPanel } from "settings.slint";
 import { NowPlayingView } from "now_playing.slint";
 import { PlayerBar } from "player_bar.slint";
 import { EqBars } from "controls.slint";
@@ -20,6 +20,19 @@ export component AppWindow inherits Window {
 
     callback load-folder();
     callback open-url(string);
+    callback choose-background();
+    callback reset-background();
+    callback set-glass(int);
+    callback set-dim(int);
+    callback toggle-pure-dark();
+    in property <int> glass-level: 0;
+    in property <int> dim-level: 1;
+    in property <bool> pure-dark: false;
+    in property <string> output-status;
+    in property <image> custom-background;
+    in property <bool> use-custom-background: false;
+    in property <string> background-name;
+    property <bool> show-config: false;
     in property <string> app-version;
     property <bool> show-settings: false;
     callback scroll-to-track(int);
@@ -54,11 +67,22 @@ export component AppWindow inherits Window {
         clip: true;
 
         // Ambient background photo + scrim (text never sits on bare photo)
+        Rectangle {
+            width: 100%; height: 100%;
+            background: #0b0b0f;
+            visible: root.pure-dark;
+        }
         Image {
-            width: 100%;
-            height: 100%;
-            source: @image-url("assets/bg-mountains.jpg");
+            width: 100%; height: 100%;
+            visible: !root.pure-dark;
+            source: root.use-custom-background ? root.custom-background : @image-url("assets/bg-mountains.jpg");
             image-fit: cover;
+        }
+        Rectangle {
+            width: 100%; height: 100%;
+            visible: !root.pure-dark;
+            background: #000000;
+            opacity: root.dim-level == 0 ? 0.05 : root.dim-level == 2 ? 0.45 : 0.20;
         }
         Rectangle {
             background: Theme.scrim;
@@ -73,6 +97,7 @@ export component AppWindow inherits Window {
                 close => { root.hide(); }
                 release-focus => { key-handler.focus(); }
                 open-settings => { root.show-settings = true; }
+                open-config => { root.show-config = true; }
             }
 
             HorizontalLayout {
@@ -126,6 +151,22 @@ export component AppWindow inherits Window {
         open-url(url) => { root.open-url(url); }
     }
 
+    if root.show-config: ConfigPanel {
+        width: 100%;
+        height: 100%;
+        background-name: root.background-name;
+        glass-level: root.glass-level;
+        dim-level: root.dim-level;
+        pure-dark: root.pure-dark;
+        output-status: root.output-status;
+        close => { root.show-config = false; key-handler.focus(); }
+        choose-background => { root.choose-background(); }
+        reset-background => { root.reset-background(); }
+        set-glass(level) => { root.set-glass(level); }
+        set-dim(level) => { root.set-dim(level); }
+        toggle-pure-dark => { root.toggle-pure-dark(); }
+    }
+
     scroll-to-track(index) => {
         queue.scroll-to-track(index);
     }
@@ -141,9 +182,10 @@ export component AppWindow inherits Window {
             // don't swallow other combinations.
             let plain = !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta;
             // Settings open: Esc closes, every other shortcut is swallowed.
-            if (root.show-settings) {
+            if (root.show-settings || root.show-config) {
                 if (event.text == Key.Escape) {
                     root.show-settings = false;
+                    root.show-config = false;
                 }
                 accept
             // Ctrl+F or /: focus the search field.

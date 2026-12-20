@@ -62,7 +62,7 @@ export component SettingsPanel inherits Rectangle {
     TouchArea { clicked => { root.close(); } }
 
     Rectangle {
-        width: min(520px, parent.width - 32px);
+        width: min(560px, parent.width - 32px);
         height: min(620px, parent.height - 32px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
@@ -169,6 +169,165 @@ export component SettingsPanel inherits Rectangle {
                     font-size: 12px;
                 }
             }
+        }
+    }
+}
+
+component ActionButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    width: btn-text.preferred-width + 32px;
+    height: 36px;
+    border-radius: 18px;
+    background: btn-ta.has-hover ? Theme.gold-dim : Theme.field-fill;
+    border-width: 1px;
+    border-color: btn-ta.has-hover ? Theme.gold : Theme.line-strong;
+    btn-text := Text {
+        x: 0;
+        width: parent.width;
+        horizontal-alignment: center;
+        text: root.label;
+        color: Theme.text-primary;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    btn-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ConfigPanel inherits Rectangle {
+    in property <string> background-name;
+    in property <int> glass-level: 0;
+    in property <int> dim-level: 1;
+    in property <bool> pure-dark;
+    in property <string> output-status;
+    callback close();
+    callback choose-background();
+    callback reset-background();
+    callback set-glass(int);
+    callback set-dim(int);
+    callback toggle-pure-dark();
+
+    background: #00000099;
+    TouchArea { clicked => { root.close(); } }
+
+    Rectangle {
+        width: min(560px, parent.width - 32px);
+        height: min(660px, parent.height - 32px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 16px;
+        background: Theme.bg-panel;
+        border-width: 1px;
+        border-color: Theme.line-strong;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: #000000cc;
+        clip: true;
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 36px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                Text {
+                    text: "Settings";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    letter-spacing: 3px;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Rectangle {
+                    width: 28px; height: 28px; border-radius: 6px;
+                    background: close-ta.has-hover ? Theme.hover-fill : transparent;
+                    Image {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 12px; height: 12px;
+                        source: @image-url("icons/xmark.svg");
+                        colorize: Theme.text-secondary;
+                        image-fit: contain;
+                    }
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close(); }
+                    }
+                }
+            }
+
+            Text {
+                text: "BACKGROUND";
+                color: Theme.text-muted;
+                font-size: 11px;
+                letter-spacing: 3px;
+            }
+            Text {
+                text: root.background-name == "" ? "Built-in mountain" : root.background-name;
+                color: Theme.text-secondary;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "JPG or WebP, around 1920 × 1080 works best. Larger images are scaled down automatically.";
+                color: Theme.text-muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                ActionButton {
+                    label: "Choose image…";
+                    clicked => { root.choose-background(); }
+                }
+                ActionButton {
+                    label: "Reset";
+                    clicked => { root.reset-background(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: "Glass"; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; }
+                ActionButton { label: root.glass-level == 0 ? "● Off" : "Off"; clicked => { root.set-glass(0); } }
+                ActionButton { label: root.glass-level == 1 ? "● Dream" : "Dream"; clicked => { root.set-glass(1); } }
+                ActionButton { label: root.glass-level == 2 ? "● Clear" : "Clear"; clicked => { root.set-glass(2); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: "Dim"; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; }
+                ActionButton { label: root.dim-level == 0 ? "● Soft" : "Soft"; clicked => { root.set-dim(0); } }
+                ActionButton { label: root.dim-level == 1 ? "● Balanced" : "Balanced"; clicked => { root.set-dim(1); } }
+                ActionButton { label: root.dim-level == 2 ? "● Deep" : "Deep"; clicked => { root.set-dim(2); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: "Pure dark"; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; }
+                ActionButton {
+                    label: root.pure-dark ? "On" : "Off";
+                    clicked => { root.toggle-pure-dark(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Text { text: "OUTPUT"; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
+            Text { text: root.output-status; color: Theme.text-secondary; font-size: 13px; }
+            Text { text: "SHORTCUTS"; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
+            HorizontalLayout {
+                spacing: 32px;
+                Text {
+                    text: "Space — Play / Pause\n← → — Seek 5 s\nShift ← → — Seek 30 s\n0–9 — Jump to 0–90%\nHome — Restart track\nCtrl ← → — Previous / Next\n↑ ↓ — Volume\nM — Mute";
+                    color: Theme.text-secondary; font-size: 12px;
+                }
+                Text {
+                    text: "S — Shuffle\nR — Repeat Off → All → One\nL — Go to playing track\nCtrl+F or / — Search\nEnter — Play first match\nEsc — Clear search\nCtrl+O — Open folder\nCtrl+Q — Quit";
+                    color: Theme.text-secondary; font-size: 12px;
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
         }
     }
 }

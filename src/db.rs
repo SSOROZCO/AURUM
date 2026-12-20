@@ -182,4 +182,52 @@ impl TrackDatabase {
         self.state.insert(b"repeat", vec![mode])?;
         Ok(())
     }
+
+    /// Custom background image path, own key like repeat mode.
+    /// Empty value means the built-in background.
+    pub fn get_background(&self) -> Option<String> {
+        self.state
+            .get(b"background")
+            .ok()
+            .flatten()
+            .and_then(|v| String::from_utf8(v.to_vec()).ok())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn put_background(&self, path: Option<&str>) -> Result<()> {
+        self.state
+            .insert(b"background", path.unwrap_or("").as_bytes())?;
+        Ok(())
+    }
+
+    /// 0 = off, 1 = 【entity-Dream¦canonical_name=Dream】, 2 = Clear. Old bool value 1 reads as 【entity-Dream¦canonical_name=Dream】.
+    pub fn get_glass_level(&self) -> u8 {
+        self.state.get(b"glass").ok().flatten()
+            .and_then(|v| v.first().copied()).unwrap_or(0).min(2)
+    }
+
+    pub fn put_glass_level(&self, level: u8) -> Result<()> {
+        self.state.insert(b"glass", vec![level.min(2)])?;
+        Ok(())
+    }
+
+    pub fn get_dim_level(&self) -> u8 {
+        self.state.get(b"dim").ok().flatten()
+            .and_then(|v| v.first().copied()).unwrap_or(1).min(2)
+    }
+
+    pub fn put_dim_level(&self, level: u8) -> Result<()> {
+        self.state.insert(b"dim", vec![level.min(2)])?;
+        Ok(())
+    }
+
+    pub fn get_pure_dark(&self) -> bool {
+        self.state.get(b"pure").ok().flatten()
+            .and_then(|v| v.first().copied()).unwrap_or(0) == 1
+    }
+
+    pub fn put_pure_dark(&self, on: bool) -> Result<()> {
+        self.state.insert(b"pure", vec![on as u8])?;
+        Ok(())
+    }
 }
