@@ -48,7 +48,11 @@ fn main() -> Result<()> {
     let track_list = TrackListController::new(&window);
     track_list.register_callbacks();
 
-    let stream = rodio::DeviceSinkBuilder::open_default_sink()
+    // Buffer amplio (~93 ms a 44.1 kHz): estabilidad en hardware modesto.
+    // Si el dispositivo lo rechaza, cae al sink por defecto de siempre.
+    let stream = rodio::DeviceSinkBuilder::from_default_device()
+        .and_then(|b| b.with_buffer_size(rodio::cpal::BufferSize::Fixed(4096)).open_stream())
+        .or_else(|_| rodio::DeviceSinkBuilder::open_default_sink())
         .map_err(|e| anyhow::anyhow!("Failed to open audio output: {e}"))?;
     eprintln!("AURUM salida: {} Hz, {} canales", stream.config().sample_rate().get(), stream.config().channel_count().get());
     let sink = Rc::new(rodio::Player::connect_new(stream.mixer()));
