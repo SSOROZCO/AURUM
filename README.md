@@ -39,10 +39,10 @@ AURUM plays FLAC, MP3, M4A/ALAC, and DSD (DSF / DFF) through a single, self-cont
 
 ### Debian / Ubuntu (`.deb`)
 
-Download the `v1.0.2` release (`aurum_1.0.2_amd64.deb`) from the [Releases page](https://github.com/SSOROZCO/AURUM/releases/tag/v1.0.2):
+Download the `v1.0.3` release (`aurum_1.0.3_amd64.deb`) from the [Releases page](https://github.com/SSOROZCO/AURUM/releases/tag/v1.0.3):
 
 ```bash
-sudo dpkg -i aurum_1.0.2_amd64.deb
+sudo dpkg -i aurum_1.0.3_amd64.deb
 aurum
 ```
 

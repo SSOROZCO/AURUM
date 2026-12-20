@@ -4,9 +4,9 @@ Section: sound
 Priority: optional
 Architecture: amd64
 Maintainer: Orozco Sergio Sebastián
-Description: AURUM - Reproductor en Rust con DSD nativo
- Reproductor de música en Rust + Slint, con un solo motor.
- Soporte DSD64/128/256/512 automatico, streaming DSD-to-PCM,
- salida 48kHz aislada, DSD apagado al usar FLAC/MP3,
- onda liviana 0 CPU, fade anti-pop, optimizado para hardware viejo.
- Sin VLC, sin ffmpeg.
+Depends: libasound2t64 | libasound2, libfontconfig1
+Description: AURUM - lightweight Rust music player with native DSD
+ Folder-based music player in Rust + Slint, one single audio engine.
+ Plays FLAC, MP3, M4A and DSD (DSF/DFF) with no VLC and no FFmpeg.
+ Custom background with Glass blur, Dim and Pure dark modes.
+ Optimized for old hardware.
