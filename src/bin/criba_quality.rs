@@ -91,7 +91,7 @@ fn main() {
 
     println!("== Banda pasante (tono -6 dBFS) ==");
     let mut g1 = 1.0f64;
-    for (i, &f) in [1000.0f64, 10000.0, 15000.0, 19000.0].iter().enumerate() {
+    for (i, &f) in [1000.0f64, 10000.0, 15000.0, 19000.0, 22000.0].iter().enumerate() {
         let k = bin_of(f);
         let fc = freq_of(k);
         let y = run(sr, &[(fc, 0.5)]);

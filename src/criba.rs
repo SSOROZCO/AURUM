@@ -65,6 +65,13 @@ impl Criba {
                 phases[p][k] = c as f32; sum += c;
             }
             for k in 0..192 { phases[p][k] /= sum as f32; }
+            // compensacion de la caida del CIC5: c' = c - (5/24) c''
+            let row = phases[p];
+            for k in 0..192 {
+                let prev = if k == 0 { 0.0 } else { row[k-1] };
+                let next = if k == 191 { 0.0 } else { row[k+1] };
+                phases[p][k] = row[k] - (5.0/24.0) * (prev - 2.0*row[k] + next);
+            }
         }
         Self { hist:[0.0;1024], hpos:0, integ:[0;5], comb_prev:[0;5],
                byte_count:0, decim_bytes: decim_bits/8,
