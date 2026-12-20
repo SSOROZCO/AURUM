@@ -177,7 +177,10 @@ impl App {
             match crate::dsd::DsdStream::open(std::path::Path::new(path_str), self.output_rate) {
                 Ok(stream) => {
                     // AURUM: DSD ya sale a 48kHz desde dsd.rs, el mixer nunca ve 176.4kHz
-                    self.sink.append(stream);
+                    let uniform = rodio::source::UniformSourceIterator::new(
+                        stream, std::num::NonZero::new(2u16).unwrap(),
+                        std::num::NonZero::new(self.output_rate).unwrap());
+                    self.sink.append(uniform);
                 }
                 Err(e) => {
                     eprintln!("Failed DSD stream {path_str}: {e}");
