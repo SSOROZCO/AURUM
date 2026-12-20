@@ -164,14 +164,16 @@ pub struct DsdStream {
     pending: VecDeque<f32>,
     finished: bool,
     resample_phase: f64,
+    resample_step: f64,
     prev_l: f32, prev_r: f32,
     cur_l: f32, cur_r: f32,
     inited: bool,
 }
 
 impl DsdStream {
-    pub fn open(path: &Path) -> std::io::Result<Self> {
-        let info = parse_dsd_header(path)?;
+    pub fn open(path: &Path, out_rate: u32) -> std::io::Result<Self> {
+        let mut info = parse_dsd_header(path)?;
+        info.out_sample_rate = out_rate as usize;
         let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(info.data_offset))?;
         let decimation = dsd_decimation(info.sample_rate);
@@ -198,6 +200,7 @@ impl DsdStream {
             pending: VecDeque::new(),
             finished: false,
             resample_phase: 0.0,
+            resample_step: 176400.0 / out_rate as f64,
             prev_l: 0.0, prev_r: 0.0,
             cur_l: 0.0, cur_r: 0.0,
             inited: false,
@@ -298,7 +301,7 @@ impl Iterator for DsdStream {
         let frac = self.resample_phase.fract() as f32;
         let out_l = self.prev_l + (self.cur_l - self.prev_l) * frac;
         let out_r = self.prev_r + (self.cur_r - self.prev_r) * frac;
-        self.resample_phase += 3.675;
+        self.resample_phase += self.resample_step;
         while self.resample_phase >= 1.0 {
             self.resample_phase -= 1.0;
             self.prev_l = self.cur_l; self.prev_r = self.cur_r;
@@ -327,7 +330,7 @@ impl Source for DsdStream {
         std::num::NonZero::new(self.info.channels as u16).unwrap_or(std::num::NonZero::new(2).unwrap())
     }
     fn sample_rate(&self) -> std::num::NonZero<u32> {
-        std::num::NonZero::new(48000).unwrap()
+        std::num::NonZero::new(self.info.out_sample_rate as u32).unwrap()
     }
     fn total_duration(&self) -> Option<std::time::Duration> {
         Some(std::time::Duration::from_secs_f64(self.info.duration_secs))

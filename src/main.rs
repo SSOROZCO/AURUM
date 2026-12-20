@@ -50,6 +50,7 @@ fn main() -> Result<()> {
 
     let stream = rodio::DeviceSinkBuilder::open_default_sink()
         .map_err(|e| anyhow::anyhow!("Failed to open audio output: {e}"))?;
+    eprintln!("AURUM salida: {} Hz, {} canales", stream.config().sample_rate().get(), stream.config().channel_count().get());
     let sink = Rc::new(rodio::Player::connect_new(stream.mixer()));
     sink.pause();
     sink.set_volume(saved_state.volume);
@@ -58,7 +59,8 @@ fn main() -> Result<()> {
         .set_volume(saved_state.volume);
 
     let last_folder = saved_state.last_folder.clone().unwrap_or_default();
-    let app = App::build(&window, track_list, sink, db, last_folder)?;
+    let output_rate = stream.config().sample_rate().get();
+    let app = App::build(&window, track_list, sink, db, last_folder, output_rate)?;
     app.register_all();
     app.restore_state(&saved_state);
 

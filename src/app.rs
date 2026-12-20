@@ -73,6 +73,7 @@ pub struct App {
     pub weak: slint::Weak<AppWindow>,
     pub track_list: Rc<TrackListController>,
     pub sink: Rc<rodio::Player>,
+    pub output_rate: u32,
     pub db: Arc<TrackDatabase>,
     media_controls: RefCell<MprisControls>,
     // Rust-only internal state (no Slint-side equivalent)
@@ -95,6 +96,7 @@ impl App {
         sink: Rc<rodio::Player>,
         db: Arc<TrackDatabase>,
         last_folder: PathBuf,
+        output_rate: u32,
     ) -> Result<Rc<Self>> {
         let media_controls = MprisControls::init(window.as_weak())?;
         let repeat = RepeatMode::from_u8(db.get_repeat_mode().unwrap_or(0));
@@ -103,6 +105,7 @@ impl App {
             weak: window.as_weak(),
             track_list,
             sink,
+            output_rate,
             db,
             media_controls: RefCell::new(media_controls),
             current_peaks: RefCell::new(Vec::new()),
@@ -171,7 +174,7 @@ impl App {
         let lower = path_str.to_lowercase();
         if lower.ends_with(".dsf") || lower.ends_with(".dff") {
             dsd_active = true;
-            match crate::dsd::DsdStream::open(std::path::Path::new(path_str)) {
+            match crate::dsd::DsdStream::open(std::path::Path::new(path_str), self.output_rate) {
                 Ok(stream) => {
                     // AURUM: DSD ya sale a 48kHz desde dsd.rs, el mixer nunca ve 176.4kHz
                     self.sink.append(stream);
@@ -201,7 +204,13 @@ impl App {
             np.set_duration_secs(entry.duration_secs);
             np.set_total_time_text(SharedString::from(format_duration_secs(entry.duration_secs as f64)));
             let meta = self.db.get_track_meta(path_str).ok().flatten();
-            let (format, rate, channels) = tech_labels(path_str, meta.as_ref());
+            let (format, _rate, channels) = tech_labels(path_str, meta.as_ref());
+            // Badge DSD: tasa real de salida del dispositivo, no la guardada en la base
+            let rate = if self.output_rate % 1000 == 0 {
+                format!("{} kHz", self.output_rate / 1000)
+            } else {
+                format!("{:.1} kHz", self.output_rate as f64 / 1000.0)
+            };
             np.set_format_text(SharedString::from(format));
             np.set_sample_rate_text(SharedString::from(rate));
             np.set_channels_text(SharedString::from(channels));
@@ -217,7 +226,7 @@ impl App {
                     // antes de entrar al sink. Si no, rodio deja el sink enganchado en 48kHz
                     // del DSF anterior y el FLAC 96kHz suena lerdo y grave.
                     let ch = source.channels();
-                    let uniform = rodio::source::UniformSourceIterator::new(source, ch, std::num::NonZero::new(48000).unwrap());
+                    let uniform = rodio::source::UniformSourceIterator::new(source, ch, std::num::NonZero::new(self.output_rate).unwrap());
                     self.sink.append(uniform);
                 }
                 Err(e) => {
