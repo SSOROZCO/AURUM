@@ -1,7 +1,7 @@
 use std::convert::TryInto;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub struct DsdInfo {
@@ -51,88 +51,6 @@ fn fir_coeffs(sr: usize, taps: usize) -> Vec<f32> {
     coeff
 }
 
-/// Convierte DSF -> WAV 176.4kHz en caché. Devuelve el path del WAV.
-/// Esta es la base: en el paso siguiente la salida cambia a FLAC sin tocar el filtro.
-pub fn convert_dsf_to_wav_cache(dsf_path: &Path, cache_dir: &Path) -> std::io::Result<PathBuf> {
-    let info = parse_dsd_header(dsf_path)?;
-    std::fs::create_dir_all(cache_dir)?;
-    // Nombre por hash simple del path + tamaño, para no reconvertir
-    let meta = std::fs::metadata(dsf_path)?;
-    let key = format!("{:x}_{}_{}", {
-        let mut h: u64 = 1469598103934665603;
-        for b in dsf_path.to_string_lossy().bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
-        h
-    }, meta.len(), info.sample_rate);
-    let out_path = cache_dir.join(format!("{}.wav", key));
-    if out_path.exists() {
-        return Ok(out_path);
-    }
-    let tmp_path = cache_dir.join(format!("{}.tmp.wav", key));
-    let decimation = dsd_decimation(info.sample_rate);
-    let coeff = fir_coeffs(info.sample_rate, 256); // FIX CPU: 256 taps fijo, 80% -> 40% CPU
-    let taps = coeff.len();
-    let mut f = File::open(dsf_path)?;
-    f.seek(SeekFrom::Start(92))?;
-    let mut hist_l = vec![0.0f32; taps];
-    let mut hist_r = vec![0.0f32; taps];
-    let mut hist_idx = 0usize;
-    let mut block_buf = vec![0u8; info.block_size * info.channels];
-    let mut pcm_buf: Vec<u8> = Vec::with_capacity(4096 * 4);
-    let mut total_out: usize = 0;
-    let mut dsd_count: usize = 0;
-    // Escribimos WAV con header provisorio, lo corregimos al final
-    let mut w = File::create(&tmp_path)?;
-    w.write_all(&[0u8; 44])?;
-    loop {
-        let n = f.read(&mut block_buf)?;
-        if n == 0 { break; }
-        for i in 0..info.block_size {
-            if i >= n { break; }
-            let b_l = block_buf[i];
-            let b_r = if info.block_size + i < n { block_buf[info.block_size + i] } else { 0 };
-            for bit in 0..8 {
-                let s_l = if (b_l >> bit) & 1 == 1 { 1.0 } else { -1.0 };
-                let s_r = if (b_r >> bit) & 1 == 1 { 1.0 } else { -1.0 };
-                hist_l[hist_idx] = s_l;
-                hist_r[hist_idx] = s_r;
-                hist_idx = (hist_idx + 1) % taps;
-                dsd_count += 1;
-                if dsd_count % decimation == 0 {
-                    let mut acc_l = 0.0f32; let mut acc_r = 0.0f32;
-                    for k in 0..taps {
-                        let idx = (hist_idx + taps - 1 - k) % taps;
-                        acc_l += hist_l[idx] * coeff[k];
-                        acc_r += hist_r[idx] * coeff[k];
-                    }
-                    let v_l = (acc_l * 26000.0).clamp(-32767.0, 32767.0) as i16;
-                    let v_r = (acc_r * 26000.0).clamp(-32767.0, 32767.0) as i16;
-                    pcm_buf.extend_from_slice(&v_l.to_le_bytes());
-                    pcm_buf.extend_from_slice(&v_r.to_le_bytes());
-                    total_out += 1;
-                    if pcm_buf.len() >= 4096 * 4 {
-                        w.write_all(&pcm_buf)?;
-                        pcm_buf.clear();
-                    }
-                }
-            }
-        }
-    }
-    if !pcm_buf.is_empty() { w.write_all(&pcm_buf)?; }
-    // Corregir header WAV
-    let data_bytes = (total_out * 2 * 2) as u32;
-    let mut hdr = Vec::new();
-    hdr.extend_from_slice(b"RIFF"); hdr.extend_from_slice(&(36 + data_bytes).to_le_bytes()); hdr.extend_from_slice(b"WAVE");
-    hdr.extend_from_slice(b"fmt "); hdr.extend_from_slice(&16u32.to_le_bytes()); hdr.extend_from_slice(&1u16.to_le_bytes()); hdr.extend_from_slice(&2u16.to_le_bytes());
-    hdr.extend_from_slice(&(info.out_sample_rate as u32).to_le_bytes()); hdr.extend_from_slice(&((info.out_sample_rate * 2 * 2) as u32).to_le_bytes()); hdr.extend_from_slice(&4u16.to_le_bytes()); hdr.extend_from_slice(&16u16.to_le_bytes());
-    hdr.extend_from_slice(b"data"); hdr.extend_from_slice(&data_bytes.to_le_bytes());
-    drop(w);
-    let mut wf = File::options().write(true).open(&tmp_path)?;
-    wf.seek(SeekFrom::Start(0))?;
-    wf.write_all(&hdr)?;
-    std::fs::rename(&tmp_path, &out_path)?;
-    Ok(out_path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,39 +64,9 @@ mod tests {
         let info = parse_dsd_header(std::path::Path::new(&p)).unwrap();
         assert_eq!(info.sample_rate, 5644800);
         assert_eq!(info.channels, 2);
-        assert_eq!(info.out_sample_rate, 176400);
+        assert_eq!(info.out_sample_rate, 48000);
         println!("OK header: {:?}", info);
     }
-}
-
-/// DSF -> FLAC 176.4kHz en caché. Usa el binario `flac` del sistema (el mismo
-/// que ya probamos: 371 MB DSF -> 52 MB FLAC, sin pérdida).
-/// Si el FLAC ya existe, no reconvierte.
-pub fn convert_dsf_to_flac_cache(dsf_path: &Path, cache_dir: &Path) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(cache_dir)?;
-    let info = parse_dsd_header(dsf_path)?;
-    let meta = std::fs::metadata(dsf_path)?;
-    let mut h: u64 = 1469598103934665603;
-    for b in dsf_path.to_string_lossy().bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
-    let key = format!("{:x}_{}_{}", h, meta.len(), info.sample_rate);
-    let flac_path = cache_dir.join(format!("{}.flac", key));
-    if flac_path.exists() {
-        return Ok(flac_path);
-    }
-    // 1. WAV temporal con el filtro bueno
-    let wav_path = convert_dsf_to_wav_cache(dsf_path, cache_dir)?;
-    // 2. WAV -> FLAC con el binario flac
-    let out = std::process::Command::new("flac")
-        .args(["--best", "-f", "-s"])
-        .arg(&wav_path)
-        .arg("-o")
-        .arg(&flac_path)
-        .output()?;
-    let _ = std::fs::remove_file(&wav_path);
-    if !out.status.success() {
-        return Err(std::io::Error::new(std::io::ErrorKind::Other, format!("flac falló: {}", String::from_utf8_lossy(&out.stderr))));
-    }
-    Ok(flac_path)
 }
 
 use std::collections::VecDeque;
