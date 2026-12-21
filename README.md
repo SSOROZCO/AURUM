@@ -2,9 +2,13 @@
 
 A fast, lightweight, high-fidelity music player built with [Rust](https://www.rust-lang.org/) & [Slint](https://slint.dev/), optimized for old hardware.
 
-![AURUM](https://raw.githubusercontent.com/SSOROZCO/files/refs/heads/main/screenshot.avif)
+![AURUM playing DSD512](screenshot.avif)
 
 Fork of [slix-player](https://github.com/cetra3/slix-player) featuring a re-architected audio engine with on-the-fly DSD playback, zero-allocation waveform rendering, and click-free state transitions. Verified across Arch Linux, macOS, and Desert OS on resource-constrained hardware.
+
+![AURUM on Desert OS, with the Mendoza Andes behind it](screenshot-mendoza.avif)
+
+*AURUM on Desert OS. The wallpaper is the Mendoza Andes, from a family day out.*
 
 ---
 
