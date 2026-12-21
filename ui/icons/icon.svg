@@ -2,7 +2,7 @@
   <rect width="512" height="512" fill="#151520"/>
 
   <!-- Shadow (peak-max) bars — 3 peaks, 9 bars each, valleys shared -->
-  <g fill="#73c6ec" opacity="0.3">
+  <g fill="#C9A86A" opacity="0.3">
     <rect x="33"  y="226" width="14" height="60"/>
     <rect x="51"  y="196" width="14" height="120"/>
     <rect x="69"  y="152" width="14" height="208"/>
@@ -31,7 +31,7 @@
   </g>
 
   <!-- Main (RMS) bars -->
-  <g fill="#73c6ec">
+  <g fill="#C9A86A">
     <rect x="33"  y="244" width="14" height="24"/>
     <rect x="51"  y="214" width="14" height="84"/>
     <rect x="69"  y="172" width="14" height="168"/>

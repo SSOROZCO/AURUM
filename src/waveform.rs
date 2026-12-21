@@ -201,7 +201,7 @@ pub fn render_cover_art(peaks: &[f32], peaks_max: &[f32], scale: f32) -> Image {
             let a_max = hits_max as f32 / total as f32 * 90.0;
             let a = (a_rms + a_max).min(255.0) as u8;
 
-            set_pixel(&mut bytes, size, px, py, 0x73, 0xc6, 0xec, a);
+            set_pixel(&mut bytes, size, px, py, 0xc9, 0xa8, 0x6a, a);
         }
     }
 
