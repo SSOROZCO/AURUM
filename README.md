@@ -15,7 +15,7 @@ AURUM plays FLAC, MP3, M4A/ALAC, and DSD (DSF / DFF) through a single, self-cont
 ### Key Highlights
 
 - **Unified Rust Audio Engine:** Powered by [`Symphonia`](https://github.com/pdeljanov/Symphonia) for PCM formats and CRIBA, a custom DSD decimator (5th-order CIC with byte-moment tables feeding a 192-tap Kaiser polyphase FIR), for DSD.
-- **Streaming DSD-to-PCM:** Real-time decoding for DSD64, DSD128, and DSD256 without full-file pre-conversion or disk caching. DSD512 gain scaling was verified with synthetic signals; real-file playback is pending confirmation. *(Performs streaming DSD-to-PCM decimation rather than bit-perfect DoP / Native output).*
+- **Streaming DSD-to-PCM:** Real-time decoding for DSD64, DSD128, DSD256, and DSD512 without full-file pre-conversion or disk caching. DSD512 was verified with a real file on a 2012 Mac Mini under load. *(Performs streaming DSD-to-PCM decimation rather than bit-perfect DoP / Native output).*
 - **Isolated DSD Pipeline:** The DSD engine initializes exclusively during DSF / DFF playback and drops cleanly when switching back to PCM formats. Output is requested at 48 kHz (the typical PipeWire clock) and every source is normalized to the device's actual rate, keeping the output clock steady without extra session resampling and preventing playback speed anomalies across format transitions.
 - **Zero-Overhead Waveforms:** Deterministic peak generation with zero double-decoding and negligible CPU impact, delivering a consistent UI across all supported formats.
 - **Click-Free Transitions:** 30 ms fade-in and 50 ms fade-out envelopes prevent audio pops during automatic track changes.
@@ -31,7 +31,7 @@ AURUM plays FLAC, MP3, M4A/ALAC, and DSD (DSF / DFF) through a single, self-cont
 | **FLAC** | 16 / 24-bit, up to 192 kHz |
 | **MP3** | All standard bitrates (CBR / VBR) |
 | **M4A / ALAC** | Decoded natively via Symphonia |
-| **DSF / DFF** | DSD64, DSD128, DSD256, stereo, 44.1 kHz family (auto-detected, real-time decimation to the output device rate (48 kHz requested)). Unsupported DSD layouts or rates are rejected with an error rather than decoded incorrectly. Seeking inside a DSD track is not supported yet |
+| **DSF / DFF** | DSD64, DSD128, DSD256, DSD512, stereo, 44.1 kHz family (auto-detected, real-time decimation to the output device rate (48 kHz requested)). Unsupported DSD layouts or rates are rejected with an error rather than decoded incorrectly. Seeking inside a DSD track is not supported yet |
 
 ---
 

@@ -122,6 +122,26 @@ export component SettingsPanel inherits Rectangle {
                     font-size: 13px;
                     wrap: word-wrap;
                 }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 0px;
+                    Text {
+                        text: "DSD decoding by ";
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                    Link {
+                        label: "CRIBA";
+                        clicked => { root.open-url("https://github.com/SSOROZCO/AURUM/blob/main/src/criba.rs"); }
+                    }
+                    Text {
+                        text: ", a custom CIC + polyphase FIR decimator built for AURUM.";
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
 
                 Rectangle { height: 1px; background: Theme.line; }
 
