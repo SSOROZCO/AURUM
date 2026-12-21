@@ -106,7 +106,7 @@ Launch AURUM and open a root music directory (<kbd>Ctrl</kbd>+<kbd>O</kbd>). The
 ## Stack
 
 - **UI Framework:** [Slint](https://slint.dev/)
-- **Audio Decoding:** [Symphonia](https://github.com/pdeljanov/Symphonia) & custom `DsdStream`
+- **Audio Decoding:** [Symphonia](https://github.com/pdeljanov/Symphonia) for PCM; custom `DsdStream` + CRIBA (DSD decimator) for DSF / DFF
 - **Audio Output:** [rodio](https://github.com/RustAudio/rodio)
 - **Storage & Cache:** [fjall](https://fjall-rs.github.io/)
 - **OS Media Controls (MPRIS / SMTC / Now Playing):** [souvlaki](https://github.com/Sinono3/souvlaki)
