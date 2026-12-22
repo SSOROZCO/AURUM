@@ -759,18 +759,31 @@ impl App {
         }
     }
 
+    // Texto de OUTPUT: tasa real del stream y, si la elegida no está en
+    // clock.allowed-rates de PipeWire, aviso de que el servidor remuestrea.
+    fn output_status_text(&self, chosen: u32) -> String {
+        let fmt = |r: u32| if r % 1000 == 0 { format!("{} kHz", r / 1000) }
+            else { format!("{:.1} kHz", r as f32 / 1000.0) };
+        let allowed = std::process::Command::new("pw-metadata")
+            .args(["-n", "settings"]).output().ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|t| t.lines().find(|l| l.contains("clock.allowed-rates"))
+                .map(|l| l.split(|c: char| !c.is_ascii_digit())
+                    .filter_map(|w| w.parse::<u32>().ok()).collect::<Vec<_>>()));
+        match allowed {
+            Some(list) if !list.contains(&chosen) =>
+                format!("{} chosen · PipeWire will resample (not in clock.allowed-rates)", fmt(chosen)),
+            _ => fmt(self.output_rate),
+        }
+    }
+
     fn register_background(self: &Rc<Self>) {
         // Restore the saved background, if any and still readable.
         let saved = self.db.get_background();
         self.window().set_glass_level(self.db.get_glass_level() as i32);
         self.window().set_dim_level(self.db.get_dim_level() as i32);
         self.window().set_pure_dark(self.db.get_pure_dark());
-        let rate = self.output_rate;
-        let status = if rate % 1000 == 0 {
-            format!("{} kHz", rate / 1000)
-        } else {
-            format!("{} Hz", rate)
-        };
+        let status = self.output_status_text(self.db.get_output_rate());
         self.window().set_output_status(status.into());
         self.window().set_output_rate(self.db.get_output_rate() as i32);
         self.apply_background(saved.as_deref());
@@ -826,6 +839,8 @@ impl App {
             if [48000, 88200, 96000, 176400, 192000, 352800, 384000].contains(&rate) {
                 let _ = app.db.put_output_rate(rate as u32);
                 app.window().set_output_rate(rate);
+                let status = app.output_status_text(rate as u32);
+                app.window().set_output_status(status.into());
             }
         });
 
