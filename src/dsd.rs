@@ -150,7 +150,7 @@ pub struct DsdStream {
 }
 
 impl DsdStream {
-    pub fn open(path: &Path, _out_rate: u32) -> std::io::Result<Self> {
+    pub fn open(path: &Path, out_rate: u32) -> std::io::Result<Self> {
         let mut info = parse_dsd_header(path)?;
         let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, m.to_string());
         if info.channels != 2 { return Err(bad("CRIBA: solo DSD estereo")); }
@@ -158,7 +158,8 @@ impl DsdStream {
         if info.sample_rate % 176400 != 0 || ratio % 8 != 0 {
             return Err(bad("CRIBA: tasa DSD no soportada (solo familia 44.1 kHz)"));
         }
-        info.out_sample_rate = 48000;
+        let hi = out_rate >= 88200;
+        info.out_sample_rate = if hi { 88200 } else { 48000 };
         let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(info.data_offset))?;
         let block_buf = vec![0u8; if info.is_dff { 8192 } else { info.block_size * 2 }];
@@ -168,8 +169,8 @@ impl DsdStream {
         // DSF: forzar lectura del primer bloque (nada de ceros iniciales)
         let block_pos = if info.is_dff { 0 } else { info.block_size };
         Ok(Self {
-            criba_l: Criba::new(info.sample_rate, info.is_dff),
-            criba_r: Criba::new(info.sample_rate, info.is_dff),
+            criba_l: if hi { Criba::new_hi(info.sample_rate, info.is_dff) } else { Criba::new(info.sample_rate, info.is_dff) },
+            criba_r: if hi { Criba::new_hi(info.sample_rate, info.is_dff) } else { Criba::new(info.sample_rate, info.is_dff) },
             bytes_left: info.sample_count / 8,
             file, info, block_buf, block_len: 0, block_pos,
             pending: VecDeque::new(), finished: false,

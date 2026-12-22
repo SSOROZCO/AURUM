@@ -177,10 +177,10 @@ impl App {
             match crate::dsd::DsdStream::open(std::path::Path::new(path_str), self.output_rate) {
                 Ok(stream) => {
                     // AURUM: DSD ya sale a 48kHz desde dsd.rs, el mixer nunca ve 176.4kHz
-                    if self.output_rate == 48000 {
+                    if self.output_rate == 48000 || self.output_rate == 88200 {
                         self.sink.append(stream);
                     } else {
-                        // BRUGV sube el DSD (48 kHz de CRIBA) a la tasa del DAC
+                        // BRUGV sube el DSD (48 o 88.2 kHz de CRIBA) a la tasa del DAC
                         self.sink.append(crate::brugv::BrugvSource::new(stream, self.output_rate));
                     }
                 }
