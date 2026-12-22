@@ -231,11 +231,11 @@ impl App {
                     let ch = source.channels();
                     let fin = source.sample_rate().get();
                     if fin == self.output_rate || ch.get() > 8
-                        || crate::resampler::table_size(fin, self.output_rate) > 262144 {
+                        || crate::brugv::table_size(fin, self.output_rate) > 262144 {
                         let uniform = rodio::source::UniformSourceIterator::new(source, ch, std::num::NonZero::new(self.output_rate).unwrap());
                         self.sink.append(uniform);
                     } else {
-                        self.sink.append(crate::resampler::PolyphaseSource::new(source, self.output_rate));
+                        self.sink.append(crate::brugv::BrugvSource::new(source, self.output_rate));
                     }
                 }
                 Err(e) => {

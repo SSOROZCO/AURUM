@@ -93,7 +93,7 @@ impl Core {
     }
 }
 
-pub struct PolyphaseSource<I> {
+pub struct BrugvSource<I> {
     input: I,
     cores: Vec<Core>,
     channels: NonZero<u16>,
@@ -102,7 +102,7 @@ pub struct PolyphaseSource<I> {
     flushed: usize,
     done: bool,
 }
-impl<I: Source<Item = f32>> PolyphaseSource<I> {
+impl<I: Source<Item = f32>> BrugvSource<I> {
     pub fn new(input: I, fout: u32) -> Self {
         let channels = input.channels();
         let fin = input.sample_rate().get();
@@ -136,14 +136,14 @@ impl<I: Source<Item = f32>> PolyphaseSource<I> {
         }
     }
 }
-impl<I: Source<Item = f32>> Iterator for PolyphaseSource<I> {
+impl<I: Source<Item = f32>> Iterator for BrugvSource<I> {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
         if self.out_queue.is_empty() { self.fill(); }
         self.out_queue.pop_front()
     }
 }
-impl<I: Source<Item = f32>> Source for PolyphaseSource<I> {
+impl<I: Source<Item = f32>> Source for BrugvSource<I> {
     fn current_span_len(&self) -> Option<usize> { None }
     fn channels(&self) -> NonZero<u16> { self.channels }
     fn sample_rate(&self) -> NonZero<u32> { self.fout }

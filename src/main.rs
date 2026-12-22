@@ -3,7 +3,7 @@ mod audio;
 mod db;
 mod dsd;
 mod mpris;
-mod resampler;
+mod brugv;
 mod scan;
 mod state;
 mod track_list;
