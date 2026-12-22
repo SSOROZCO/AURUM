@@ -81,10 +81,11 @@ fn main() -> Result<()> {
     if rate != chosen_rate {
         eprintln!("AURUM: {} Hz no esta en clock.allowed-rates de PipeWire, salida a {} Hz", chosen_rate, rate);
     }
-    let stream = rodio::DeviceSinkBuilder::from_default_device()
+    let mut stream = rodio::DeviceSinkBuilder::from_default_device()
         .and_then(|b| b.with_sample_rate(std::num::NonZero::new(rate).unwrap()).with_buffer_size(rodio::cpal::BufferSize::Fixed(4096 * rate / 48000)).open_stream())
         .or_else(|_| rodio::DeviceSinkBuilder::open_default_sink())
         .map_err(|e| anyhow::anyhow!("Failed to open audio output: {e}"))?;
+    stream.log_on_drop(false);
     eprintln!("AURUM salida: {} Hz, {} canales", stream.config().sample_rate().get(), stream.config().channel_count().get());
     let sink = Rc::new(rodio::Player::connect_new(stream.mixer()));
     sink.pause();
