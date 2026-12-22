@@ -25,7 +25,7 @@ pub fn table_size(fin: u32, fout: u32) -> usize {
     let g = gcd(fin, fout);
     let l = (fout / g) as usize;
     let fmin = fin.min(fout) as f64;
-    let fp = 20000.0f64.min(0.45 * fmin);
+    let fp = if fmin >= 88200.0 { 0.40 * fmin } else { 20000.0f64.min(0.45 * fmin) };
     let df = (fmin - 2.0 * fp).max(100.0);
     let taps = (((120.0 - 8.0) * fin as f64 / (14.36 * df)).ceil() as usize + 7) / 8 * 8;
     l * taps
@@ -42,7 +42,7 @@ impl Core {
         let g = gcd(fin, fout);
         let (l, m) = ((fout / g) as usize, (fin / g) as usize);
         let fmin = fin.min(fout) as f64;
-        let fp = 20000.0f64.min(0.45 * fmin);
+        let fp = if fmin >= 88200.0 { 0.40 * fmin } else { 20000.0f64.min(0.45 * fmin) };
         let df = (fmin - 2.0 * fp).max(100.0);
         let beta = 0.1102 * (120.0 - 8.7);
         let taps = (((120.0 - 8.0) * fin as f64 / (14.36 * df)).ceil() as usize + 7) / 8 * 8;
