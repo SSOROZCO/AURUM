@@ -229,8 +229,14 @@ impl App {
                     // antes de entrar al sink. Si no, rodio deja el sink enganchado en 48kHz
                     // del DSF anterior y el FLAC 96kHz suena lerdo y grave.
                     let ch = source.channels();
-                    let uniform = rodio::source::UniformSourceIterator::new(source, ch, std::num::NonZero::new(self.output_rate).unwrap());
-                    self.sink.append(uniform);
+                    let fin = source.sample_rate().get();
+                    if fin == self.output_rate || ch.get() > 8
+                        || crate::resampler::table_size(fin, self.output_rate) > 262144 {
+                        let uniform = rodio::source::UniformSourceIterator::new(source, ch, std::num::NonZero::new(self.output_rate).unwrap());
+                        self.sink.append(uniform);
+                    } else {
+                        self.sink.append(crate::resampler::PolyphaseSource::new(source, self.output_rate));
+                    }
                 }
                 Err(e) => {
                     eprintln!("Failed to decode {path_str}: {e}");
