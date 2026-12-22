@@ -772,6 +772,7 @@ impl App {
             format!("{} Hz", rate)
         };
         self.window().set_output_status(status.into());
+        self.window().set_output_rate(self.db.get_output_rate() as i32);
         self.apply_background(saved.as_deref());
 
         let app = self.clone();
@@ -818,6 +819,14 @@ impl App {
             // decodes the image only now when turning off.
             let saved = app.db.get_background();
             app.apply_background(saved.as_deref());
+        });
+
+        let app = self.clone();
+        self.window().on_set_output_rate(move |rate| {
+            if [48000, 88200, 96000, 176400, 192000, 352800, 384000].contains(&rate) {
+                let _ = app.db.put_output_rate(rate as u32);
+                app.window().set_output_rate(rate);
+            }
         });
 
         let app = self.clone();

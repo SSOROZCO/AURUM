@@ -73,10 +73,10 @@ fn main() -> Result<()> {
     let track_list = TrackListController::new(&window);
     track_list.register_callbacks();
 
-    // Salida a 48 kHz (reloj típico de PipeWire) y buffer amplio (~85 ms):
+    // Salida a la frecuencia elegida en ajustes y buffer amplio (~85 ms):
     // Si el dispositivo lo rechaza, cae al sink por defecto de siempre.
     let stream = rodio::DeviceSinkBuilder::from_default_device()
-        .and_then(|b| b.with_sample_rate(std::num::NonZero::new(std::env::var("AURUM_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(48000)).unwrap()).with_buffer_size(rodio::cpal::BufferSize::Fixed(4096 * std::env::var("AURUM_RATE").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(48000) / 48000)).open_stream())
+        .and_then(|b| b.with_sample_rate(std::num::NonZero::new(db.get_output_rate()).unwrap()).with_buffer_size(rodio::cpal::BufferSize::Fixed(4096 * db.get_output_rate() / 48000)).open_stream())
         .or_else(|_| rodio::DeviceSinkBuilder::open_default_sink())
         .map_err(|e| anyhow::anyhow!("Failed to open audio output: {e}"))?;
     eprintln!("AURUM salida: {} Hz, {} canales", stream.config().sample_rate().get(), stream.config().channel_count().get());

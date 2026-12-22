@@ -230,4 +230,17 @@ impl TrackDatabase {
         self.state.insert(b"pure", vec![on as u8])?;
         Ok(())
     }
+
+    /// Frecuencia de salida elegida en ajustes (Hz). Solo valores de la lista.
+    pub fn get_output_rate(&self) -> u32 {
+        let rate = self.state.get(b"rate").ok().flatten()
+            .and_then(|v| v.get(..4).map(|b| u32::from_le_bytes(b.try_into().unwrap())))
+            .unwrap_or(48000);
+        if [48000, 88200, 96000, 176400, 192000, 352800, 384000].contains(&rate) { rate } else { 48000 }
+    }
+
+    pub fn put_output_rate(&self, rate: u32) -> Result<()> {
+        self.state.insert(b"rate", rate.to_le_bytes().to_vec())?;
+        Ok(())
+    }
 }

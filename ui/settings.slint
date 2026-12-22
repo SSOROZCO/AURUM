@@ -223,19 +223,21 @@ export component ConfigPanel inherits Rectangle {
     in property <int> dim-level: 1;
     in property <bool> pure-dark;
     in property <string> output-status;
+    in property <int> output-rate: 48000;
     callback close();
     callback choose-background();
     callback reset-background();
     callback set-glass(int);
     callback set-dim(int);
     callback toggle-pure-dark();
+    callback set-output-rate(int);
 
     background: #00000099;
     TouchArea { clicked => { root.close(); } }
 
     Rectangle {
         width: min(560px, parent.width - 32px);
-        height: min(660px, parent.height - 32px);
+        height: min(740px, parent.height - 32px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: 16px;
@@ -335,6 +337,22 @@ export component ConfigPanel inherits Rectangle {
             }
             Text { text: "OUTPUT"; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
             Text { text: root.output-status; color: Theme.text-secondary; font-size: 13px; }
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton { label: root.output-rate == 48000 ? "● 48" : "48"; clicked => { root.set-output-rate(48000); } }
+                ActionButton { label: root.output-rate == 88200 ? "● 88.2" : "88.2"; clicked => { root.set-output-rate(88200); } }
+                ActionButton { label: root.output-rate == 96000 ? "● 96" : "96"; clicked => { root.set-output-rate(96000); } }
+                ActionButton { label: root.output-rate == 176400 ? "● 176.4" : "176.4"; clicked => { root.set-output-rate(176400); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton { label: root.output-rate == 192000 ? "● 192" : "192"; clicked => { root.set-output-rate(192000); } }
+                ActionButton { label: root.output-rate == 352800 ? "● 352.8" : "352.8"; clicked => { root.set-output-rate(352800); } }
+                ActionButton { label: root.output-rate == 384000 ? "● 384" : "384"; clicked => { root.set-output-rate(384000); } }
+                Text { text: "kHz · applies on restart"; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+            }
             Text { text: "SHORTCUTS"; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
             HorizontalLayout {
                 spacing: 32px;

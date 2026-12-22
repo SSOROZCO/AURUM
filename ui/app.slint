@@ -25,10 +25,12 @@ export component AppWindow inherits Window {
     callback set-glass(int);
     callback set-dim(int);
     callback toggle-pure-dark();
+    callback set-output-rate(int);
     in property <int> glass-level: 0;
     in property <int> dim-level: 1;
     in property <bool> pure-dark: false;
     in property <string> output-status;
+    in property <int> output-rate: 48000;
     in property <image> custom-background;
     in property <bool> use-custom-background: false;
     in property <string> background-name;
@@ -159,12 +161,14 @@ export component AppWindow inherits Window {
         dim-level: root.dim-level;
         pure-dark: root.pure-dark;
         output-status: root.output-status;
+        output-rate: root.output-rate;
         close => { root.show-config = false; key-handler.focus(); }
         choose-background => { root.choose-background(); }
         reset-background => { root.reset-background(); }
         set-glass(level) => { root.set-glass(level); }
         set-dim(level) => { root.set-dim(level); }
         toggle-pure-dark => { root.toggle-pure-dark(); }
+        set-output-rate(rate) => { root.set-output-rate(rate); }
     }
 
     scroll-to-track(index) => {
