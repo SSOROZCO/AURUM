@@ -69,6 +69,35 @@ cargo build --release
 
 Launch AURUM and open a root music directory (<kbd>Ctrl</kbd>+<kbd>O</kbd>). The library scanner recursively indexes folders, extracts metadata and cover art (prioritizing embedded tags before falling back to local image files), and generates track waveforms automatically.
 
+### Output Rate
+
+Settings has an output rate selector, from 48 to 384 kHz, applied on
+restart. PCM is resampled by BRÚGV; DSD is decoded by CRIBA (to 48 or
+88.2 kHz) and brought to the chosen rate by BRÚGV. For a 44.1 kHz and DSD library the
+176.4 / 352.8 kHz family is the natural fit; for 48 / 96 kHz
+material, 192 / 384 kHz.
+
+On PipeWire there is a catch: by default `clock.allowed-rates` is
+only `[48000]`, so a stream opened at 192 kHz is quietly resampled
+to 48 kHz inside the server and the DAC never sees 192. AURUM
+detects this (when `pw-metadata` is available) and warns in Settings. To let the graph actually
+switch rates, allow them permanently:
+
+```ini
+# ~/.config/pipewire/pipewire.conf.d/10-allowed-rates.conf
+context.properties = {
+    default.clock.allowed-rates = [ 44100 48000 88200 96000 176400 192000 352800 384000 ]
+}
+```
+Then restart the audio services
+(`systemctl --user restart pipewire pipewire-pulse wireplumber`)
+or log in again. For a quick test without the file:
+`pw-metadata -n settings 0 clock.allowed-rates "[ 44100 48000 192000 384000 ]"`.
+Note that PipeWire only switches the graph rate while devices are
+idle, and rate switching is off by default partly because of
+Bluetooth and kernel quirks, so trim the list to what your DAC
+really supports.
+
 ### Keyboard Shortcuts
 
 | Shortcut | Action |

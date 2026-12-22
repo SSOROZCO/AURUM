@@ -768,7 +768,8 @@ impl App {
             .args(["-n", "settings"]).output().ok()
             .and_then(|o| String::from_utf8(o.stdout).ok())
             .and_then(|t| t.lines().find(|l| l.contains("clock.allowed-rates"))
-                .map(|l| l.split(|c: char| !c.is_ascii_digit())
+                .map(|l| l.split('[').nth(1).and_then(|r| r.split(']').next()).unwrap_or("")
+                    .split(|c: char| !c.is_ascii_digit())
                     .filter_map(|w| w.parse::<u32>().ok()).collect::<Vec<_>>()));
         match allowed {
             Some(list) if !list.contains(&chosen) =>
