@@ -764,16 +764,11 @@ impl App {
     fn output_status_text(&self, chosen: u32) -> String {
         let fmt = |r: u32| if r % 1000 == 0 { format!("{} kHz", r / 1000) }
             else { format!("{:.1} kHz", r as f32 / 1000.0) };
-        let allowed = std::process::Command::new("pw-metadata")
-            .args(["-n", "settings"]).output().ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|t| t.lines().find(|l| l.contains("clock.allowed-rates"))
-                .map(|l| l.split('[').nth(1).and_then(|r| r.split(']').next()).unwrap_or("")
-                    .split(|c: char| !c.is_ascii_digit())
-                    .filter_map(|w| w.parse::<u32>().ok()).collect::<Vec<_>>()));
+        let allowed = crate::utils::pipewire_allowed_rates();
         match allowed {
             Some(list) if !list.contains(&chosen) =>
-                format!("{} chosen · PipeWire will resample (not in clock.allowed-rates)", fmt(chosen)),
+                format!("{} chosen \u{b7} PipeWire caps it, running at {}",
+                    fmt(chosen), fmt(crate::utils::effective_output_rate(chosen))),
             _ => fmt(self.output_rate),
         }
     }

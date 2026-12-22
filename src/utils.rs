@@ -73,3 +73,30 @@ pub fn queue_summary(count: usize, total_secs: f64) -> String {
     let noun = if count == 1 { "track" } else { "tracks" };
     format!("{count} {noun} · {dur}")
 }
+
+/// Tasas que PipeWire permite al grafo (clock.allowed-rates), si se puede leer.
+pub fn pipewire_allowed_rates() -> Option<Vec<u32>> {
+    let out = std::process::Command::new("pw-metadata")
+        .args(["-n", "settings"]).output().ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let line = text.lines().find(|l| l.contains("clock.allowed-rates"))?;
+    let inside = line.split('[').nth(1)?.split(']').next()?;
+    Some(inside.split(|c: char| !c.is_ascii_digit())
+        .filter_map(|w| w.parse::<u32>().ok()).collect())
+}
+
+/// Tasa a la que conviene abrir de verdad: si PipeWire no permite la
+/// elegida, abrir a la elegida solo logra que el servidor remuestree
+/// con su filtro despues de que BRUGV ya subio todo. Mejor abrir a
+/// una tasa permitida y que el unico remuestreo sea el nuestro.
+pub fn effective_output_rate(chosen: u32) -> u32 {
+    match pipewire_allowed_rates() {
+        Some(list) if !list.contains(&chosen) => {
+            if list.contains(&48000) { 48000 }
+            else { list.iter().copied()
+                .find(|r| [48000, 88200, 96000, 176400, 192000, 352800, 384000].contains(r))
+                .unwrap_or(chosen) }
+        }
+        _ => chosen,
+    }
+}

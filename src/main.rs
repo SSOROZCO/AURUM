@@ -73,10 +73,16 @@ fn main() -> Result<()> {
     let track_list = TrackListController::new(&window);
     track_list.register_callbacks();
 
-    // Salida a la frecuencia elegida en ajustes y buffer amplio (~85 ms):
-    // Si el dispositivo lo rechaza, cae al sink por defecto de siempre.
+    // Salida a la frecuencia elegida en ajustes, salvo que PipeWire la
+    // cape: ahi se abre a la tasa permitida y remuestrea solo BRUGV.
+    // Buffer amplio (~85 ms). Si el dispositivo lo rechaza, sink por defecto.
+    let chosen_rate = db.get_output_rate();
+    let rate = utils::effective_output_rate(chosen_rate);
+    if rate != chosen_rate {
+        eprintln!("AURUM: {} Hz no esta en clock.allowed-rates de PipeWire, salida a {} Hz", chosen_rate, rate);
+    }
     let stream = rodio::DeviceSinkBuilder::from_default_device()
-        .and_then(|b| b.with_sample_rate(std::num::NonZero::new(db.get_output_rate()).unwrap()).with_buffer_size(rodio::cpal::BufferSize::Fixed(4096 * db.get_output_rate() / 48000)).open_stream())
+        .and_then(|b| b.with_sample_rate(std::num::NonZero::new(rate).unwrap()).with_buffer_size(rodio::cpal::BufferSize::Fixed(4096 * rate / 48000)).open_stream())
         .or_else(|_| rodio::DeviceSinkBuilder::open_default_sink())
         .map_err(|e| anyhow::anyhow!("Failed to open audio output: {e}"))?;
     eprintln!("AURUM salida: {} Hz, {} canales", stream.config().sample_rate().get(), stream.config().channel_count().get());
