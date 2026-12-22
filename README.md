@@ -18,7 +18,7 @@ AURUM plays FLAC, MP3, M4A/ALAC, and DSD (DSF / DFF) through a single, self-cont
 
 ### Key Highlights
 
-- **Unified Rust Audio Engine:** Powered by [`Symphonia`](https://github.com/pdeljanov/Symphonia) for PCM formats and CRIBA, a custom DSD decimator (5th-order CIC with byte-moment tables feeding a 192-tap Kaiser polyphase FIR), for DSD.
+- **Unified Rust Audio Engine:** Powered by [`Symphonia`](https://github.com/pdeljanov/Symphonia) for PCM formats, BRÚGV, a custom rational polyphase Kaiser resampler that carries PCM across sample rates (measured: 0.000 dB gain, spurs below -123 dBc where rodio's linear interpolation gave -5.7 dBc at 19 kHz), and CRIBA, a custom DSD decimator (5th-order CIC with byte-moment tables feeding a 192-tap Kaiser polyphase FIR), for DSD.
 - **Streaming DSD-to-PCM:** Real-time decoding for DSD64, DSD128, DSD256, and DSD512 without full-file pre-conversion or disk caching. DSD512 was verified with a real file on a 2012 Mac Mini under load. *(Performs streaming DSD-to-PCM decimation rather than bit-perfect DoP / Native output).*
 - **Isolated DSD Pipeline:** The DSD engine initializes exclusively during DSF / DFF playback and drops cleanly when switching back to PCM formats. Output is requested at 48 kHz (the typical PipeWire clock) and every source is normalized to the device's actual rate, keeping the output clock steady without extra session resampling and preventing playback speed anomalies across format transitions.
 - **Zero-Overhead Waveforms:** Deterministic peak generation with zero double-decoding and negligible CPU impact, delivering a consistent UI across all supported formats.
@@ -106,7 +106,7 @@ Launch AURUM and open a root music directory (<kbd>Ctrl</kbd>+<kbd>O</kbd>). The
 ## Stack
 
 - **UI Framework:** [Slint](https://slint.dev/)
-- **Audio Decoding:** [Symphonia](https://github.com/pdeljanov/Symphonia) for PCM; custom `DsdStream` + CRIBA (DSD decimator) for DSF / DFF
+- **Audio Decoding:** [Symphonia](https://github.com/pdeljanov/Symphonia) for PCM; custom BRÚGV (polyphase resampler, Faroese for bridge) for sample-rate conversion; custom `DsdStream` + CRIBA (DSD decimator) for DSF / DFF
 - **Audio Output:** [rodio](https://github.com/RustAudio/rodio)
 - **Storage & Cache:** [fjall](https://fjall-rs.github.io/)
 - **OS Media Controls (MPRIS / SMTC / Now Playing):** [souvlaki](https://github.com/Sinono3/souvlaki)
