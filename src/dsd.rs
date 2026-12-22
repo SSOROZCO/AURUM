@@ -145,6 +145,8 @@ pub struct DsdStream {
     finished: bool,
     samples_played: usize,
     total_samples: usize,
+    fade_in: usize,  // muestras entrelazadas (15 ms)
+    fade_out: usize, // muestras entrelazadas (25 ms)
 }
 
 impl DsdStream {
@@ -160,7 +162,9 @@ impl DsdStream {
         let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(info.data_offset))?;
         let block_buf = vec![0u8; if info.is_dff { 8192 } else { info.block_size * 2 }];
-        let total_samples = (info.duration_secs * 48000.0) as usize * 2;
+        let total_samples = (info.duration_secs * info.out_sample_rate as f64) as usize * 2;
+        let fade_in = info.out_sample_rate as usize * 30 / 1000;
+        let fade_out = info.out_sample_rate as usize * 50 / 1000;
         // DSF: forzar lectura del primer bloque (nada de ceros iniciales)
         let block_pos = if info.is_dff { 0 } else { info.block_size };
         Ok(Self {
@@ -169,7 +173,7 @@ impl DsdStream {
             bytes_left: info.sample_count / 8,
             file, info, block_buf, block_len: 0, block_pos,
             pending: VecDeque::new(), finished: false,
-            samples_played: 0, total_samples,
+            samples_played: 0, total_samples, fade_in, fade_out,
         })
     }
 
@@ -226,11 +230,11 @@ impl Iterator for DsdStream {
         if self.pending.is_empty() && !self.finished { self.fill_one_pair(); }
         let v = self.pending.pop_front()?;
         let mut gain = 1.0f32;
-        if self.samples_played < 1440 {
-            gain = self.samples_played as f32 / 1440.0;
+        if self.samples_played < self.fade_in {
+            gain = self.samples_played as f32 / self.fade_in as f32;
         } else if self.total_samples > 0 {
             let remaining = self.total_samples.saturating_sub(self.samples_played);
-            if remaining < 2400 { gain = remaining as f32 / 2400.0; }
+            if remaining < self.fade_out { gain = remaining as f32 / self.fade_out as f32; }
         }
         self.samples_played += 1;
         Some(v * gain)
@@ -240,7 +244,7 @@ impl Iterator for DsdStream {
 impl Source for DsdStream {
     fn current_span_len(&self) -> Option<usize> { None }
     fn channels(&self) -> std::num::NonZero<u16> { std::num::NonZero::new(2).unwrap() }
-    fn sample_rate(&self) -> std::num::NonZero<u32> { std::num::NonZero::new(48000).unwrap() }
+    fn sample_rate(&self) -> std::num::NonZero<u32> { std::num::NonZero::new(self.info.out_sample_rate as u32).unwrap() }
     fn total_duration(&self) -> Option<std::time::Duration> {
         Some(std::time::Duration::from_secs_f64(self.info.duration_secs))
     }

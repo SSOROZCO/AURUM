@@ -177,10 +177,12 @@ impl App {
             match crate::dsd::DsdStream::open(std::path::Path::new(path_str), self.output_rate) {
                 Ok(stream) => {
                     // AURUM: DSD ya sale a 48kHz desde dsd.rs, el mixer nunca ve 176.4kHz
-                    let uniform = rodio::source::UniformSourceIterator::new(
-                        stream, std::num::NonZero::new(2u16).unwrap(),
-                        std::num::NonZero::new(self.output_rate).unwrap());
-                    self.sink.append(uniform);
+                    if self.output_rate == 48000 {
+                        self.sink.append(stream);
+                    } else {
+                        // BRUGV sube el DSD (48 kHz de CRIBA) a la tasa del DAC
+                        self.sink.append(crate::brugv::BrugvSource::new(stream, self.output_rate));
+                    }
                 }
                 Err(e) => {
                     eprintln!("Failed DSD stream {path_str}: {e}");
