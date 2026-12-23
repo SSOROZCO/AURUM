@@ -18,9 +18,9 @@ AURUM plays FLAC, MP3, M4A/ALAC, and DSD (DSF / DFF) through a single, self-cont
 
 ### Key Highlights
 
-- **Unified Rust Audio Engine:** Powered by [`Symphonia`](https://github.com/pdeljanov/Symphonia) for PCM formats, BRÚGV, a custom rational polyphase Kaiser resampler that carries PCM across sample rates (measured: 0.000 dB gain, spurs below -123 dBc where rodio's linear interpolation gave -5.7 dBc at 19 kHz), and CRIBA, a custom DSD decimator (5th-order CIC with byte-moment tables feeding a 192-tap Kaiser polyphase FIR), for DSD.
+- **Unified Rust Audio Engine:** Powered by [`Symphonia`](https://github.com/pdeljanov/Symphonia) for PCM formats, BRÚGV, a custom rational polyphase Kaiser resampler that carries PCM across sample rates (measured: 0.000 dB gain, worst spur about -122 dBc where rodio's linear interpolation gave -5.7 dBc at 19 kHz), and CRIBA, a custom DSD decimator (5th-order CIC with byte-moment tables feeding a 192-tap Kaiser polyphase FIR), for DSD.
 - **Streaming DSD-to-PCM:** Real-time decoding for DSD64, DSD128, DSD256, and DSD512 without full-file pre-conversion or disk caching. DSD512 was verified with a real file on a 2012 Mac Mini under load. *(Performs streaming DSD-to-PCM decimation rather than bit-perfect DoP / Native output).*
-- **Isolated DSD Pipeline:** The DSD engine initializes exclusively during DSF / DFF playback and drops cleanly when switching back to PCM formats. Output is requested at 48 kHz (the typical PipeWire clock) and every source is normalized to the device's actual rate, keeping the output clock steady without extra session resampling and preventing playback speed anomalies across format transitions.
+- **Isolated DSD Pipeline:** The DSD engine initializes exclusively during DSF / DFF playback and drops cleanly when switching back to PCM formats. Every source is brought to the output rate chosen in Settings (48 to 384 kHz, see Output Rate below), keeping the output clock steady without extra session resampling and preventing playback speed anomalies across format transitions. Seeking inside a DSD track works like in any other format, and the saved position is restored on startup.
 - **Zero-Overhead Waveforms:** Deterministic peak generation with zero double-decoding and negligible CPU impact, delivering a consistent UI across all supported formats.
 - **Click-Free Transitions:** 30 ms fade-in and 50 ms fade-out envelopes prevent audio pops during automatic track changes.
 - **Built for Legacy Hardware:** Benchmarked on a 2012 Mac Mini. DSD128 playback dropped from ~31% of one core for decoding alone (previous engine) to ~14% total including UI with CRIBA, and the small track-start pop and occasional micro-freezes under load are gone.
@@ -35,7 +35,7 @@ AURUM plays FLAC, MP3, M4A/ALAC, and DSD (DSF / DFF) through a single, self-cont
 | **FLAC** | 16 / 24-bit, up to 192 kHz |
 | **MP3** | All standard bitrates (CBR / VBR) |
 | **M4A / ALAC** | Decoded natively via Symphonia |
-| **DSF / DFF** | DSD64, DSD128, DSD256, DSD512, stereo, 44.1 kHz family (auto-detected, real-time decimation to the output device rate (48 kHz requested)). Unsupported DSD layouts or rates are rejected with an error rather than decoded incorrectly. Seeking inside a DSD track is not supported yet |
+| **DSF / DFF** | DSD64, DSD128, DSD256, DSD512, stereo, 44.1 kHz family (auto-detected, real-time decimation by CRIBA to 48 or 88.2 kHz, then BRÚGV to the chosen output rate). DST-compressed DFF is not supported; unsupported layouts or rates are rejected with an error rather than decoded incorrectly |
 
 ---
 
@@ -126,8 +126,8 @@ really supports.
 ## Architecture & DSD Pipeline
 
 1. **Header Parsing:** DSF / DFF headers are inspected for stream sample rate, channel layout, and total duration.
-2. **CRIBA Decimation:** The 1-bit DSD stream passes through a 5th-order CIC decimator with byte-moment tables to 176.4 kHz, then a 192-tap Kaiser polyphase FIR with CIC droop compensation. Measured: passband -0.07 dB at 19 kHz, aliasing below -133 dB, and the same audio in DSF and DFF containers produces bit-identical output.
-3. **Rate Normalization:** The stream is normalized to the output device's actual sample rate (48 kHz requested, with fallback) before handing buffers to [`rodio`](https://github.com/RustAudio/rodio). The mixer never stays locked at 176.4 kHz. Output uses a 4096-frame buffer (~85 ms at 48 kHz) for stability on resource-constrained hardware, falling back to the default sink if a device rejects it.
+2. **CRIBA Decimation:** The 1-bit DSD stream passes through a 5th-order CIC decimator with byte-moment tables feeding a 192-tap Kaiser polyphase FIR with exact CIC droop compensation. Two modes: 48 kHz out (passband -0.07 dB at 19 kHz, aliasing below -133 dB) and a high mode at 88.2 kHz used when the output rate allows it (flat within +0.01 dB to 35 kHz, alias rejection -136 to -149 dB). The same audio in DSF and DFF containers produces bit-identical output.
+3. **Rate Normalization:** PCM and decimated DSD are resampled by BRÚGV to the output rate chosen in Settings before handing buffers to [`rodio`](https://github.com/RustAudio/rodio), so the mixer clock never changes between tracks. Output uses a buffer of about 85 ms (4096 frames at 48 kHz, scaled with the rate) for stability on resource-constrained hardware, falling back to the default sink if a device rejects it.
 4. **Teardown & Isolation:** Upon track change, the `DsdStream` instance is dropped cleanly, ensuring sample-rate isolation between DSD and standard PCM tracks.
 
 ---
