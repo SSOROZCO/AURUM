@@ -137,6 +137,7 @@ pub struct DsdStream {
     info: DsdInfo,
     criba_l: Criba,
     criba_r: Criba,
+    proto: Criba,
     block_buf: Vec<u8>,
     block_len: usize,
     block_pos: usize,
@@ -147,6 +148,7 @@ pub struct DsdStream {
     total_samples: usize,
     fade_in: usize,  // muestras entrelazadas (15 ms)
     fade_out: usize, // muestras entrelazadas (25 ms)
+    seek_fade: usize,
 }
 
 impl DsdStream {
@@ -166,15 +168,17 @@ impl DsdStream {
         let total_samples = (info.duration_secs * info.out_sample_rate as f64) as usize * 2;
         let fade_in = info.out_sample_rate as usize * 30 / 1000;
         let fade_out = info.out_sample_rate as usize * 50 / 1000;
+        let proto = if hi { Criba::new_hi(info.sample_rate, info.is_dff) } else { Criba::new(info.sample_rate, info.is_dff) };
         // DSF: forzar lectura del primer bloque (nada de ceros iniciales)
         let block_pos = if info.is_dff { 0 } else { info.block_size };
         Ok(Self {
-            criba_l: if hi { Criba::new_hi(info.sample_rate, info.is_dff) } else { Criba::new(info.sample_rate, info.is_dff) },
-            criba_r: if hi { Criba::new_hi(info.sample_rate, info.is_dff) } else { Criba::new(info.sample_rate, info.is_dff) },
+            criba_l: proto.clone(),
+            criba_r: proto.clone(),
+            proto,
             bytes_left: info.sample_count / 8,
             file, info, block_buf, block_len: 0, block_pos,
             pending: VecDeque::new(), finished: false,
-            samples_played: 0, total_samples, fade_in, fade_out,
+            samples_played: 0, total_samples, fade_in, fade_out, seek_fade: 0,
         })
     }
 
@@ -231,7 +235,11 @@ impl Iterator for DsdStream {
         if self.pending.is_empty() && !self.finished { self.fill_one_pair(); }
         let v = self.pending.pop_front()?;
         let mut gain = 1.0f32;
-        if self.samples_played < self.fade_in {
+        if self.seek_fade > 0 {
+            let total = self.info.out_sample_rate * 10 / 1000;
+            gain = 1.0 - self.seek_fade as f32 / total as f32;
+            self.seek_fade -= 1;
+        } else if self.samples_played < self.fade_in {
             gain = self.samples_played as f32 / self.fade_in as f32;
         } else if self.total_samples > 0 {
             let remaining = self.total_samples.saturating_sub(self.samples_played);
@@ -248,5 +256,34 @@ impl Source for DsdStream {
     fn sample_rate(&self) -> std::num::NonZero<u32> { std::num::NonZero::new(self.info.out_sample_rate as u32).unwrap() }
     fn total_duration(&self) -> Option<std::time::Duration> {
         Some(std::time::Duration::from_secs_f64(self.info.duration_secs))
+    }
+    fn try_seek(&mut self, pos: std::time::Duration) -> Result<(), rodio::source::SeekError> {
+        let secs = pos.as_secs_f64().min(self.info.duration_secs);
+        let byte = (secs * self.info.sample_rate as f64 / 8.0) as u64;
+        let total_bytes = self.info.sample_count / 8;
+        let byte = byte.min(total_bytes);
+        let offset = if self.info.is_dff {
+            self.info.data_offset + byte * 2
+        } else {
+            let bs = self.info.block_size as u64;
+            self.info.data_offset + (byte / bs) * bs * 2
+        };
+        self.file.seek(SeekFrom::Start(offset))
+            .map_err(|_| rodio::source::SeekError::NotSupported { underlying_source: "DSD seek" })?;
+        self.block_len = 0;
+        if self.info.is_dff {
+            self.block_pos = 0;
+        } else {
+            self.read_block();
+            self.block_pos = (byte % self.info.block_size as u64) as usize;
+        }
+        self.bytes_left = total_bytes - byte;
+        self.criba_l = self.proto.clone();
+        self.criba_r = self.proto.clone();
+        self.pending.clear();
+        self.finished = false;
+        self.samples_played = ((secs * self.info.out_sample_rate as f64) as usize * 2).max(self.fade_in);
+        self.seek_fade = self.info.out_sample_rate * 10 / 1000;
+        Ok(())
     }
 }

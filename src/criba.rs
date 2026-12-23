@@ -18,6 +18,7 @@ fn dot192(h: &[f32], c: &[f32]) -> f32 {
     }
     ((a[0] + a[4]) + (a[1] + a[5])) + ((a[2] + a[6]) + (a[3] + a[7]))
 }
+#[derive(Clone)]
 pub struct Criba {
     hist: [f32; 1024],
     hpos: usize,
