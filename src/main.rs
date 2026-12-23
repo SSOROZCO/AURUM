@@ -78,12 +78,6 @@ fn main() -> Result<()> {
     // Buffer amplio (~85 ms). Si el dispositivo lo rechaza, sink por defecto.
     let chosen_rate = db.get_output_rate();
     let rate = utils::effective_output_rate(chosen_rate);
-    // PipeWire's default quantum is 1024 frames: 21 ms at 48 kHz but
-    // only 2.7 ms at 384 kHz, too tight for track changes. Ask for a
-    // quantum that keeps roughly the 48 kHz margin at high rates.
-    if rate > 192000 && std::env::var_os("PIPEWIRE_LATENCY").is_none() {
-        unsafe { std::env::set_var("PIPEWIRE_LATENCY", format!("16384/{}", rate)) };
-    }
     if rate != chosen_rate {
         eprintln!("AURUM: {} Hz no esta en clock.allowed-rates de PipeWire, salida a {} Hz", chosen_rate, rate);
     }
