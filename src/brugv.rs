@@ -99,7 +99,7 @@ impl Core {
             }
             let acc = ((acc[0] + acc[4]) + (acc[1] + acc[5]))
                     + ((acc[2] + acc[6]) + (acc[3] + acc[7]));
-            self.queue.push_back(acc.clamp(-1.0, 1.0));
+            self.queue.push_back(acc);
             self.out_n += 1;
         }
     }
