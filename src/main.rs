@@ -73,7 +73,7 @@ fn main() -> Result<()> {
 
     let track_list = TrackListController::new(&window);
     track_list.register_callbacks();
-    let _library = library::LibraryController::new(&window);
+    let library = library::LibraryController::new(&window, db.clone());
 
     // Salida a la frecuencia elegida en ajustes, salvo que PipeWire la
     // cape: ahi se abre a la tasa permitida y remuestrea solo BRUGV.
@@ -98,7 +98,7 @@ fn main() -> Result<()> {
 
     let last_folder = saved_state.last_folder.clone().unwrap_or_default();
     let output_rate = stream.config().sample_rate().get();
-    let app = App::build(&window, track_list, sink, db, last_folder, output_rate)?;
+    let app = App::build(&window, track_list, sink, db, last_folder, output_rate, library)?;
     app.register_all();
     app.restore_state(&saved_state);
 

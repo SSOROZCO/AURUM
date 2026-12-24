@@ -1,22 +1,36 @@
-//! Fase 1: vista Biblioteca con datos de prueba (sin escaneo ni fjall).
+//! Vista Biblioteca: una carpeta de la base es un álbum.
+use crate::db::{TrackDatabase, TrackMeta};
 use crate::{AlbumItem, AlbumRow, AppWindow, LibraryState};
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const DEBOUNCE: Duration = Duration::from_millis(120);
 
 struct Album {
     name: String,
-    key: String,
+    search: String,
+    order: Vec<u32>,
     letter: char,
-    format: &'static str,
+    format: String,
+}
+
+struct Library {
+    albums: Vec<Album>,
+    tracks: usize,
+    bytes: u64,
 }
 
 pub struct LibraryController {
     window: slint::Weak<AppWindow>,
-    albums: Vec<Album>,
+    db: Arc<TrackDatabase>,
+    albums: RefCell<Vec<Album>>,
+    loaded: Cell<bool>,
+    generation: Cell<u64>,
     filter: RefCell<String>,
     cols: Cell<usize>,
     rows: Rc<VecModel<AlbumRow>>,
@@ -25,30 +39,30 @@ pub struct LibraryController {
 }
 
 impl LibraryController {
-    pub fn new(window: &AppWindow) -> Rc<Self> {
-        let (albums, tracks, mb) = mock();
+    pub fn new(window: &AppWindow, db: Arc<TrackDatabase>) -> Rc<Self> {
         let rows = Rc::new(VecModel::<AlbumRow>::default());
         let state = window.global::<LibraryState>();
         state.set_rows(ModelRc::from(rows.clone()));
-        state.set_stats(
-            format!("{} álbumes, {} temas, {} GB", albums.len(), tracks, mb / 1000).into(),
-        );
+        state.set_stats(Default::default());
 
         let this = Rc::new(Self {
             window: window.as_weak(),
-            albums,
+            db,
+            albums: RefCell::default(),
+            loaded: Cell::new(false),
+            generation: Cell::new(0),
             filter: RefCell::default(),
             cols: Cell::new(5),
             rows,
             search_timer: Timer::default(),
             resize_timer: Timer::default(),
         });
-        this.rebuild();
+        this.reload();
 
         let c = this.clone();
         state.on_filter_changed(move |text| {
             let inner = c.clone();
-            let text = text.to_lowercase();
+            let text = normalize(&text);
             c.search_timer.start(TimerMode::SingleShot, DEBOUNCE, move || {
                 if *inner.filter.borrow() == text {
                     return;
@@ -80,10 +94,56 @@ impl LibraryController {
         this
     }
 
+    /// Lee la base en un hilo. Gana la última carga lanzada, no la última que termina.
+    pub fn reload(self: &Rc<Self>) {
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        let started = Instant::now();
+        let db = self.db.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(load(&db));
+        });
+        let this = self.clone();
+        let task = slint::spawn_local(async move {
+            let Ok(result) = rx.recv().await else { return };
+            // Comprobación en el hilo de la UI, justo antes de aplicar.
+            if generation != this.generation.get() {
+                return;
+            }
+            match result {
+                Ok(library) => {
+                    this.apply(library);
+                    eprintln!("AURUM biblioteca: carga completa en {} ms", started.elapsed().as_millis());
+                }
+                Err(e) => eprintln!("AURUM biblioteca: no se pudo leer la base: {e}"),
+            }
+        });
+        if let Err(e) = task {
+            eprintln!("AURUM biblioteca: no se pudo programar la carga: {e}");
+        }
+    }
+
+    fn apply(&self, library: Library) {
+        if let Some(w) = self.window.upgrade() {
+            let stats = format!(
+                "{} álbumes, {} temas, {:.1} GB",
+                library.albums.len(),
+                library.tracks,
+                library.bytes as f64 / 1e9
+            );
+            w.global::<LibraryState>().set_stats(stats.into());
+        }
+        self.albums.replace(library.albums);
+        self.loaded.set(true);
+        self.rebuild();
+    }
+
     fn rebuild(&self) {
         let cols = self.cols.get();
         let filter = self.filter.borrow();
-        let found: Vec<&Album> = self.albums.iter().filter(|a| a.key.contains(filter.as_str())).collect();
+        let albums = self.albums.borrow();
+        let found: Vec<&Album> = albums.iter().filter(|a| a.search.contains(filter.as_str())).collect();
 
         let mut rows = Vec::new();
         for group in found.chunk_by(|a, b| a.letter == b.letter) {
@@ -91,7 +151,7 @@ impl LibraryController {
             for chunk in group.chunks(cols) {
                 let items = chunk
                     .iter()
-                    .map(|a| AlbumItem { name: a.name.as_str().into(), format: a.format.into() })
+                    .map(|a| AlbumItem { name: a.name.as_str().into(), format: a.format.as_str().into() })
                     .collect();
                 rows.push(row(1, String::new(), items));
             }
@@ -101,7 +161,7 @@ impl LibraryController {
         if let Some(w) = self.window.upgrade() {
             let s = w.global::<LibraryState>();
             s.set_columns(cols as i32);
-            s.set_empty(found.is_empty());
+            s.set_empty(self.loaded.get() && found.is_empty());
         }
         self.rows.set_vec(rows);
     }
@@ -111,41 +171,163 @@ fn row(kind: i32, letter: String, albums: Vec<AlbumItem>) -> AlbumRow {
     AlbumRow { kind, letter: letter.into(), albums: ModelRc::new(VecModel::from(albums)) }
 }
 
-/// 26 letras x 3 artistas x 18 ediciones = 1404 álbumes ficticios.
-fn mock() -> (Vec<Album>, usize, usize) {
-    const ARTISTS: &str = "ABBA,Aerosmith,Air;Beck,Björk,Blur;Camel,Can,Cream;Deftones,Dire Straits,Devo;\
-Eagles,Editors,Eels;Faithless,Focus,Foals;Gang of Four,Genesis,Gorillaz;Hawkwind,Heart,Hole;\
-Incubus,Interpol,INXS;Jamiroquai,Japan,Journey;Kansas,Keane,Kraftwerk;Lamb,Living Colour,Love;\
-Madness,Massive Attack,Muse;Nazareth,New Order,Nirvana;Oasis,Opeth,Orbital;Pavement,Pixies,Portishead;\
-Q Lazzarus,Queen,Quicksilver;Radiohead,Ramones,Rush;Slint,Soda Stereo,Suede;Tool,Toto,Travis;\
-U2,UFO,Ultravox;Van Halen,Vangelis,Verve;Weezer,Wilco,Wire;X Japan,Xiu Xiu,XTC;Yazoo,Yes,Yo La Tengo;\
-Zero 7,Zoé,ZZ Top";
-    const EDITIONS: [&str; 18] = [
-        "Antología", "B-Sides", "Demos", "En vivo", "Acústico", "Remasterizado", "Singles",
-        "Rarezas", "Sesiones", "Grandes éxitos", "Edición aniversario", "Mono", "Estéreo",
-        "Remixes", "Instrumentales", "BBC", "Vinilo rip", "Caja completa de la gira mundial",
-    ];
-    // (etiqueta, MB por tema)
-    const FORMATS: [(&str, usize); 10] = [
-        ("FLAC", 35), ("FLAC", 35), ("FLAC", 35), ("FLAC", 35), ("MP3", 9), ("MP3", 9),
-        ("DSD64", 200), ("DSD128", 400), ("DSD512", 1600), ("MIXTO", 120),
-    ];
+fn load(db: &TrackDatabase) -> anyhow::Result<Library> {
+    let metas = db.list_all_track_metas()?;
+    // Un archivo ausente o un disco sin montar solo queda fuera de los GB.
+    let bytes = metas
+        .iter()
+        .filter_map(|m| std::fs::metadata(&m.path).ok())
+        .map(|m| m.len())
+        .sum();
+    Ok(Library { albums: group(&metas), tracks: metas.len(), bytes })
+}
 
-    let (mut albums, mut tracks, mut mb) = (Vec::new(), 0, 0);
-    for (letter, group) in ('A'..='Z').zip(ARTISTS.split(';')) {
-        let start = albums.len();
-        for artist in group.split(',') {
-            for edition in EDITIONS {
-                let i = albums.len();
-                let (format, size) = FORMATS[(i * 7 + i / 10) % FORMATS.len()];
-                let name = format!("{artist} - {edition}");
-                let n = 8 + i % 9;
-                tracks += n;
-                mb += n * size;
-                albums.push(Album { key: name.to_lowercase(), name, letter, format });
-            }
-        }
-        albums[start..].sort_by(|a, b| a.key.cmp(&b.key));
+fn group(metas: &[TrackMeta]) -> Vec<Album> {
+    let mut folders: HashMap<&Path, BTreeSet<String>> = HashMap::new();
+    for meta in metas {
+        let Some(folder) = meta.path.parent() else { continue };
+        folders.entry(folder).or_default().insert(format_label(&meta.path));
     }
-    (albums, tracks, mb)
+    let mut albums: Vec<Album> = folders
+        .into_iter()
+        .map(|(folder, mut formats)| {
+            let format = match formats.len() {
+                1 => formats.pop_first().unwrap_or_default(),
+                _ => "MIXTO".to_string(),
+            };
+            album(display_name(folder), format)
+        })
+        .collect();
+    // "#" primero; a igual clave decide el nombre visible.
+    albums.sort_by(|a, b| {
+        (a.letter != '#', &a.order, &a.name).cmp(&(b.letter != '#', &b.order, &b.name))
+    });
+    albums
+}
+
+/// TrackMeta guarda para DSD la tasa de salida, no la nativa: etiqueta "DSD".
+fn format_label(path: &Path) -> String {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+    match ext.as_str() {
+        "DSF" | "DFF" => "DSD".to_string(),
+        _ => ext,
+    }
+}
+
+fn display_name(folder: &Path) -> String {
+    let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let Some(name) = file_name(folder) else { return folder.to_string_lossy().into_owned() };
+    match folder.parent().and_then(file_name) {
+        Some(parent) if is_disc(&name) => format!("{parent} / {name}"),
+        _ => name,
+    }
+}
+
+fn is_disc(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    ["cd", "disco", "disc", "disk"].iter().any(|prefix| {
+        lower.strip_prefix(prefix).is_some_and(|rest| {
+            let rest = rest.trim_start();
+            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+        })
+    })
+}
+
+fn album(name: String, format: String) -> Album {
+    let search = normalize(&name);
+    let start = search.find(is_letter);
+    let letter = start
+        .and_then(|i| search[i..].chars().next())
+        .and_then(|c| c.to_uppercase().next())
+        .unwrap_or('#');
+    let order = sort_key(&search[start.unwrap_or(0)..]);
+    Album { name, search, order, letter, format }
+}
+
+fn is_letter(c: char) -> bool {
+    c.is_ascii_lowercase() || c == 'ñ'
+}
+
+/// Letras a distancia 2 para dejar a la ñ el hueco entre n y o.
+fn sort_key(text: &str) -> Vec<u32> {
+    let rank = |c: char| 0x100 + (c as u32 - 'a' as u32) * 2;
+    text.chars()
+        .map(|c| match c {
+            'a'..='z' => rank(c),
+            'ñ' => rank('n') + 1,
+            c if c < 'a' => c as u32,
+            c => 0x10000 + c as u32,
+        })
+        .collect()
+}
+
+/// Minúsculas sin diacríticos latinos, conservando la ñ (NFC y NFD).
+fn normalize(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars().flat_map(char::to_lowercase) {
+        let plain = match c {
+            '\u{303}' if out.ends_with('n') => {
+                out.pop();
+                "ñ"
+            }
+            '\u{300}'..='\u{36f}' => "",
+            'à' | 'á' | 'â' | 'ä' | 'ã' | 'å' | 'ā' | 'ą' => "a",
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ę' | 'ě' => "e",
+            'ì' | 'í' | 'î' | 'ï' | 'ī' => "i",
+            'ò' | 'ó' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' | 'ő' => "o",
+            'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ű' | 'ů' => "u",
+            'ý' | 'ÿ' => "y",
+            'ç' | 'č' | 'ć' => "c",
+            'š' | 'ś' => "s",
+            'ž' | 'ź' | 'ż' => "z",
+            'ł' => "l",
+            'đ' => "d",
+            'ř' => "r",
+            'æ' => "ae",
+            'œ' => "oe",
+            'ß' => "ss",
+            other => {
+                out.push(other);
+                continue;
+            }
+        };
+        out.push_str(plain);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn letter(name: &str) -> char {
+        album(name.to_string(), String::new()).letter
+    }
+
+    fn order(name: &str) -> Vec<u32> {
+        album(name.to_string(), String::new()).order
+    }
+
+    #[test]
+    fn enie_y_acentos() {
+        assert_eq!(normalize("\u{d1}and\u{fa}"), "ñandu");
+        assert_eq!(normalize("N\u{303}andu\u{301}"), "ñandu");
+        assert_eq!(letter("N\u{303}u"), 'Ñ');
+        assert_eq!(letter("A\u{301}gaetis"), 'A');
+        assert!(!normalize("Ñandú").contains("nandu"));
+        assert!(normalize("Björk").contains("bjork"));
+    }
+
+    #[test]
+    fn secciones() {
+        assert_eq!(letter("(1994) Dummy"), 'D');
+        assert_eq!(letter("1999 (2)"), '#');
+        assert_eq!(letter("Šárka"), 'S');
+    }
+
+    #[test]
+    fn orden_n_enie_o() {
+        assert!(order("n") < order("ñ") && order("ñ") < order("o"));
+        assert!(order("canz") < order("caña") && order("caña") < order("cao"));
+    }
 }

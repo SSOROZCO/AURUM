@@ -9,7 +9,7 @@ export component LibraryView inherits Rectangle {
 
     init => { LibraryState.resized(self.width / 1px); }
     changed width => { LibraryState.resized(self.width / 1px); }
-    changed serial => { list.viewport-y = 0; }
+    changed serial => { list.content-y = 0; }
 
     Text {
         x: 28px; y: 0; height: 40px;

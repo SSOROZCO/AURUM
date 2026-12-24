@@ -1,5 +1,6 @@
 use rodio::Source;
 use crate::db::{PlayerState, TrackDatabase};
+use crate::library::LibraryController;
 use crate::mpris::{MprisControls, MprisTrackInfo};
 use crate::state::{RepeatMode, WaveformResult, POLL_INTERVAL_MS, SAVE_INTERVAL_TICKS};
 use crate::track_list::TrackListController;
@@ -87,6 +88,9 @@ pub struct App {
     pending_scroll: RefCell<i32>,
     main_timer: RefCell<Option<slint::Timer>>,
     repeat: Cell<RepeatMode>,
+    library: Rc<LibraryController>,
+    // Hay un escaneo cuyo final todavía no recargó la Biblioteca.
+    scan_pending: Cell<bool>,
 }
 
 impl App {
@@ -97,6 +101,7 @@ impl App {
         db: Arc<TrackDatabase>,
         last_folder: PathBuf,
         output_rate: u32,
+        library: Rc<LibraryController>,
     ) -> Result<Rc<Self>> {
         let media_controls = MprisControls::init(window.as_weak())?;
         let repeat = RepeatMode::from_u8(db.get_repeat_mode().unwrap_or(0));
@@ -118,6 +123,8 @@ impl App {
             pending_scroll: RefCell::new(-1),
             main_timer: RefCell::new(None),
             repeat: Cell::new(repeat),
+            library,
+            scan_pending: Cell::new(false),
         }))
     }
 
@@ -494,6 +501,7 @@ impl App {
     fn scan_folder(self: &Rc<Self>, folder: PathBuf) {
         let existing = self.track_list.existing_paths();
         self.track_list.start_scan(folder, self.db.clone(), existing);
+        self.scan_pending.set(true);
     }
 
     // ── Poll timer helpers ────────────────────────────────────────────
@@ -972,6 +980,11 @@ impl App {
                 app.poll_auto_advance();
                 app.poll_deferred_scroll();
                 app.poll_waveform_resize();
+
+                if app.scan_pending.get() && !app.window().global::<TrackListState>().get_loading() {
+                    app.scan_pending.set(false);
+                    app.library.reload();
+                }
 
                 // Only update MPRIS playback status when it changes.
                 let is_paused = app.sink.is_paused();
