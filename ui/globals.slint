@@ -8,6 +8,30 @@ export struct TrackEntry {
     path: string,
 }
 
+export struct AlbumItem {
+    name: string,
+    format: string,
+}
+
+export struct AlbumRow {
+    // 0 = letra, 1 = fila de álbumes, 2 = espaciador final
+    kind: int,
+    letter: string,
+    albums: [AlbumItem],
+}
+
+export global LibraryState {
+    in property <[AlbumRow]> rows;
+    in property <int> columns: 5;
+    in property <string> stats;
+    in property <bool> empty;
+    // Cambia con cada filtro aplicado: la vista vuelve arriba.
+    in property <int> filter-serial;
+    callback filter-changed(string);
+    // Ancho lógico de la vista, en px.
+    callback resized(float);
+}
+
 export global NowPlaying {
     in property <string> path;
     in property <string> artist;

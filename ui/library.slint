@@ -1,0 +1,92 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { LibraryState } from "globals.slint";
+
+export component LibraryView inherits Rectangle {
+    property <int> cols: max(1, LibraryState.columns);
+    property <length> cell: (self.width - 56px - (self.cols - 1) * 16px) / self.cols;
+    property <int> serial: LibraryState.filter-serial;
+
+    init => { LibraryState.resized(self.width / 1px); }
+    changed width => { LibraryState.resized(self.width / 1px); }
+    changed serial => { list.viewport-y = 0; }
+
+    Text {
+        x: 28px; y: 0; height: 40px;
+        text: LibraryState.stats;
+        color: Theme.text-secondary;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+
+    list := ListView {
+        x: 0; y: 40px;
+        width: parent.width;
+        height: parent.height - 40px;
+
+        for row in LibraryState.rows: Rectangle {
+            height: row.kind == 0 ? 40px : row.kind == 1 ? 216px : 132px;
+
+            if row.kind == 0: Text {
+                x: 28px;
+                width: parent.width - 56px;
+                height: parent.height;
+                text: row.letter;
+                color: Theme.gold;
+                font-size: 18px;
+                font-weight: 700;
+                horizontal-alignment: left;
+                vertical-alignment: center;
+            }
+
+            for album[i] in row.albums: Rectangle {
+                property <length> art: min(root.cell, 160px);
+                x: 28px + i * (root.cell + 16px);
+                y: 0;
+                width: root.cell;
+                height: 216px;
+
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: 0;
+                    width: parent.art;
+                    height: parent.art;
+                    border-radius: Theme.radius-cover;
+                    background: Theme.bg-elevated;
+                    Rectangle {
+                        border-radius: parent.border-radius;
+                        border-width: 1px;
+                        border-color: Theme.cover-border;
+                        background: @linear-gradient(135deg, #c9a86a66 0%, #c9a86a0a 100%);
+                    }
+                }
+                Text {
+                    x: (parent.width - self.width) / 2;
+                    y: parent.art + 8px;
+                    width: parent.art;
+                    height: 18px;
+                    text: album.name;
+                    color: Theme.text-row;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+                Text {
+                    x: (parent.width - self.width) / 2;
+                    y: parent.art + 30px;
+                    width: parent.art;
+                    height: 14px;
+                    text: album.format;
+                    color: Theme.text-muted;
+                    font-family: "Geist Mono";
+                    font-size: 10px;
+                }
+            }
+        }
+    }
+
+    if LibraryState.empty: Text {
+        text: "Ninguna carpeta coincide con la búsqueda";
+        color: Theme.text-muted;
+        font-size: 13px;
+    }
+}

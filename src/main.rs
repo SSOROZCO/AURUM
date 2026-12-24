@@ -2,6 +2,7 @@ mod app;
 mod audio;
 mod db;
 mod dsd;
+mod library;
 mod mpris;
 mod brugv;
 mod scan;
@@ -72,6 +73,7 @@ fn main() -> Result<()> {
 
     let track_list = TrackListController::new(&window);
     track_list.register_callbacks();
+    let _library = library::LibraryController::new(&window);
 
     // Salida a la frecuencia elegida en ajustes, salvo que PipeWire la
     // cape: ahi se abre a la tasa permitida y remuestrea solo BRUGV.

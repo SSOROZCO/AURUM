@@ -6,12 +6,13 @@ import { NowPlayingView } from "now_playing.slint";
 import { PlayerBar } from "player_bar.slint";
 import { EqBars } from "controls.slint";
 import { TrackEntry, TrackListView } from "track_list.slint";
-import { NowPlaying, PlayState, TrackListState } from "globals.slint";
+import { NowPlaying, PlayState, TrackListState, LibraryState, AlbumItem, AlbumRow } from "globals.slint";
+import { LibraryView } from "library.slint";
 import "./fonts/Geist-Regular.ttf";
 import "./fonts/Geist-Bold.ttf";
 import "./fonts/GeistMono-Regular.ttf";
 
-export { TrackEntry, NowPlaying, PlayState, TrackListState }
+export { TrackEntry, NowPlaying, PlayState, TrackListState, LibraryState, AlbumItem, AlbumRow }
 
 export component AppWindow inherits Window {
     icon: @image-url("icons/icon.svg");
@@ -38,6 +39,17 @@ export component AppWindow inherits Window {
     in property <string> app-version;
     property <bool> show-settings: false;
     callback scroll-to-track(int);
+    property <bool> show-library: false;
+
+    // Alterna vista actual / Biblioteca y limpia el buscador.
+    function toggle-library() {
+        root.show-library = !root.show-library;
+        top-bar.clear-search();
+        TrackListState.filter-text = "";
+        TrackListState.filter-changed("");
+        LibraryState.filter-changed("");
+        key-handler.focus();
+    }
 
     default-font-family: "Geist";
     no-frame: true;
@@ -100,9 +112,13 @@ export component AppWindow inherits Window {
                 release-focus => { key-handler.focus(); }
                 open-settings => { root.show-settings = true; }
                 open-config => { root.show-config = true; }
+                show-library: root.show-library;
+                toggle-library => { root.toggle-library(); }
             }
 
+            Rectangle {
             HorizontalLayout {
+                visible: !root.show-library;
                 spacing: 0;
 
                 // Centre column: Now Playing + floating PlayerBar + visualiser
@@ -141,6 +157,16 @@ export component AppWindow inherits Window {
                     min-width: 280px;
                     max-width: 340px;
                 }
+            }
+            if root.show-library: Rectangle {
+                LibraryView { }
+                PlayerBar {
+                    width: min(700px, parent.width - 48px);
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - self.height - 28px;
+                    load-folder => { root.load-folder(); }
+                }
+            }
             }
         }
     }
@@ -190,6 +216,15 @@ export component AppWindow inherits Window {
                 if (event.text == Key.Escape) {
                     root.show-settings = false;
                     root.show-config = false;
+                }
+                accept
+            // Biblioteca: Esc limpia la búsqueda; si está vacía, vuelve.
+            } else if (root.show-library && event.text == Key.Escape) {
+                if (top-bar.search-text() != "") {
+                    top-bar.clear-search();
+                    LibraryState.filter-changed("");
+                } else {
+                    root.toggle-library();
                 }
                 accept
             // Ctrl+F or /: focus the search field.

@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { TrackListState } from "globals.slint";
+import { TrackListState, LibraryState } from "globals.slint";
 
 component WinButton inherits Rectangle {
     in property <image> icon;
@@ -37,9 +37,19 @@ export component TopBar inherits Rectangle {
     callback release-focus();
     callback open-settings();
     callback open-config();
+    in property <bool> show-library;
+    callback toggle-library();
 
     public function focus-search() {
         search-input.focus();
+    }
+
+    public function clear-search() {
+        search-input.text = "";
+    }
+
+    public pure function search-text() -> string {
+        search-input.text
     }
 
     height: Theme.topbar-height;
@@ -59,7 +69,7 @@ export component TopBar inherits Rectangle {
         padding-right: 12px;
         spacing: 28px;
 
-        // Brand + the single tab (Library). Playlists do not exist in the
+        // Brand + flecha a Biblioteca. Playlists do not exist in the
         // original player, so no fake tab is drawn.
         HorizontalLayout {
             horizontal-stretch: 0;
@@ -75,17 +85,20 @@ export component TopBar inherits Rectangle {
             }
 
             Rectangle {
-                width: lib-text.preferred-width;
-                lib-text := Text {
-                    text: "Library";
-                    color: Theme.text-primary;
-                    font-size: 13px;
-                    vertical-alignment: center;
+                width: 28px;
+                Image {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    source: root.show-library
+                        ? @image-url("icons/arrow-left.svg")
+                        : @image-url("icons/arrow-right.svg");
+                    colorize: nav-ta.has-hover ? Theme.gold-bright : Theme.gold;
                 }
-                Rectangle {
-                    y: parent.height - 12px;
-                    height: 2px;
-                    background: Theme.gold;
+                nav-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle-library(); }
                 }
             }
 
@@ -157,11 +170,11 @@ export component TopBar inherits Rectangle {
                 }
 
                 Rectangle {
-                    if TrackListState.filter-text == "" && !search-input.has-focus: Text {
+                    if search-input.text == "" && !search-input.has-focus: Text {
                         x: 0;
                         width: parent.width;
                         horizontal-alignment: left;
-                        text: "Search music...";
+                        text: root.show-library ? "Buscar carpeta…" : "Search music...";
                         color: Theme.text-muted;
                         font-size: 13px;
                         vertical-alignment: center;
@@ -175,12 +188,17 @@ export component TopBar inherits Rectangle {
                         selection-background-color: Theme.gold-dim;
                         text: TrackListState.filter-text;
                         edited => {
-                            TrackListState.filter-text = self.text;
-                            TrackListState.filter-changed(self.text);
+                            if (root.show-library) {
+                                LibraryState.filter-changed(self.text);
+                            } else {
+                                TrackListState.filter-text = self.text;
+                                TrackListState.filter-changed(self.text);
+                            }
                         }
                         // Enter: play the first match and return focus.
+                        // En Biblioteca no reproduce nada.
                         accepted => {
-                            if (TrackListState.tracks.length > 0) {
+                            if (!root.show-library && TrackListState.tracks.length > 0) {
                                 TrackListState.track-selected(TrackListState.tracks[0]);
                             }
                             root.release-focus();
@@ -188,9 +206,17 @@ export component TopBar inherits Rectangle {
                         key-pressed(event) => {
                             // Escape: clear the filter and return focus.
                             if (event.text == Key.Escape) {
-                                TrackListState.filter-text = "";
-                                TrackListState.filter-changed("");
-                                root.release-focus();
+                                if (!root.show-library) {
+                                    self.text = "";
+                                    TrackListState.filter-text = "";
+                                    TrackListState.filter-changed("");
+                                    root.release-focus();
+                                } else if (self.text != "") {
+                                    self.text = "";
+                                    LibraryState.filter-changed("");
+                                } else {
+                                    root.toggle-library();
+                                }
                                 accept
                             } else {
                                 reject
