@@ -220,7 +220,7 @@ impl App {
             np.set_duration_secs(entry.duration_secs);
             np.set_total_time_text(SharedString::from(format_duration_secs(entry.duration_secs as f64)));
             let meta = self.db.get_track_meta(path_str).ok().flatten();
-            let (format, _rate, channels) = tech_labels(path_str, meta.as_ref());
+            let (format, _rate, channels) = tech_labels(path_str, meta.as_ref(), self.lang());
             // Badge DSD: tasa real de salida del dispositivo, no la guardada en la base
             let rate = if self.output_rate % 1000 == 0 {
                 format!("{} kHz", self.output_rate / 1000)
@@ -276,7 +276,7 @@ impl App {
             entry.duration_secs as f64,
         )));
         let meta = self.db.get_track_meta(path_str).ok().flatten();
-        let (format, rate, channels) = tech_labels(path_str, meta.as_ref());
+        let (format, rate, channels) = tech_labels(path_str, meta.as_ref(), self.lang());
         np.set_format_text(SharedString::from(format));
         np.set_sample_rate_text(SharedString::from(rate));
         np.set_channels_text(SharedString::from(channels));
@@ -399,6 +399,7 @@ impl App {
         let title = np.get_title().to_string();
         let path = np.get_path().to_string();
         let duration_secs = np.get_duration_secs() as f64;
+        let artist = i18n::artist(self.lang(), &artist);
         self.media_controls.borrow_mut().set_metadata(
             &MprisTrackInfo {
                 artist: &artist,
@@ -663,7 +664,7 @@ impl App {
         self.window().on_load_folder(move || {
             let app = app.clone();
             slint::spawn_local(async move {
-                let Some(folder) = app.pick_folder("Select music folder").await else {
+                let Some(folder) = app.pick_folder(&i18n::texts(app.lang()).select_folder_title).await else {
                     return;
                 };
 
@@ -857,6 +858,39 @@ impl App {
         let status = self.output_status_text(lang, self.db.get_output_rate());
         window.set_output_status(status.into());
         self.library.retranslate();
+        self.track_list.update_summary();
+        self.retranslate_now_playing(lang);
+    }
+
+    /// Rehace lo que Rust armó para el tema cargado: canales y MPRIS.
+    fn retranslate_now_playing(&self, lang: Lang) {
+        let path = self.now_playing_path();
+        if path.is_empty() {
+            return;
+        }
+        let meta = self.db.get_track_meta(&path).ok().flatten();
+        let (_, _, channels) = tech_labels(&path, meta.as_ref(), lang);
+        let window = self.window();
+        let np = window.global::<NowPlaying>();
+        np.set_channels_text(SharedString::from(channels));
+
+        // MPRIS solo cambia de idioma si el artista es desconocido.
+        let artist = np.get_artist().to_string();
+        if artist != "Unknown Artist" {
+            return;
+        }
+        let artist = i18n::artist(lang, &artist);
+        let title = np.get_title().to_string();
+        let cover = self.db.get_cover_art(&path).ok().flatten();
+        self.media_controls.borrow_mut().set_metadata(
+            &MprisTrackInfo {
+                artist: &artist,
+                title: &title,
+                duration_secs: np.get_duration_secs() as f64,
+                path: &path,
+            },
+            cover.as_deref(),
+        );
     }
 
     fn register_language(self: &Rc<Self>) {

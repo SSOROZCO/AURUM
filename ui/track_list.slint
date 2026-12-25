@@ -1,6 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { TrackEntry, NowPlaying, PlayState, TrackListState } from "globals.slint";
+import { I18n } from "i18n.slint";
 
 export { TrackEntry }
 
@@ -72,7 +73,7 @@ export component TrackListView inherits Rectangle {
                 spacing: 8px;
                 Text {
                     horizontal-stretch: 0;
-                    text: "Queue";
+                    text: I18n.t.queue;
                     color: Theme.text-primary;
                     font-size: 15px;
                     font-weight: 700;
@@ -96,10 +97,10 @@ export component TrackListView inherits Rectangle {
                 padding-left: 12px;
                 padding-right: 12px;
                 spacing: 0px;
-                SortChip { label: "Artist"; column-index: 0; clicked => { TrackListState.sort-changed(0); } }
-                SortChip { label: "Title"; column-index: 1; clicked => { TrackListState.sort-changed(1); } }
-                SortChip { label: "Time"; column-index: 2; clicked => { TrackListState.sort-changed(2); } }
-                SortChip { label: "Date"; column-index: 3; clicked => { TrackListState.sort-changed(3); } }
+                SortChip { label: I18n.t.col-artist; column-index: 0; clicked => { TrackListState.sort-changed(0); } }
+                SortChip { label: I18n.t.col-title; column-index: 1; clicked => { TrackListState.sort-changed(1); } }
+                SortChip { label: I18n.t.col-time; column-index: 2; clicked => { TrackListState.sort-changed(2); } }
+                SortChip { label: I18n.t.col-date; column-index: 3; clicked => { TrackListState.sort-changed(3); } }
                 Rectangle { }
             }
         }
@@ -172,7 +173,7 @@ export component TrackListView inherits Rectangle {
                             overflow: elide;
                         }
                         Text {
-                            text: track.artist;
+                            text: I18n.artist(track.artist);
                             color: Theme.text-secondary;
                             font-size: 11px;
                             overflow: elide;

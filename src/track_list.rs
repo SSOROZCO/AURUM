@@ -1,7 +1,8 @@
 use crate::db::TrackDatabase;
+use crate::i18n::{self, Lang};
 use crate::scan::ScanMsg;
 use crate::state::{SortState, COL_ARTIST, COL_DURATION, COL_MODIFIED, COL_TITLE};
-use crate::{AppWindow, NowPlaying, TrackEntry, TrackListState};
+use crate::{AppWindow, I18n, NowPlaying, TrackEntry, TrackListState};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -209,7 +210,7 @@ impl TrackListController {
     }
 
     /// Queue header text ("N tracks · H:MM:SS") for the visible tracks.
-    fn update_summary(&self) {
+    pub fn update_summary(&self) {
         let count = self.filtered_model.row_count();
         let total: f64 = (0..count)
             .filter_map(|i| self.filtered_model.row_data(i))
@@ -217,7 +218,11 @@ impl TrackListController {
             .sum();
         self.window()
             .global::<TrackListState>()
-            .set_summary_text(SharedString::from(crate::utils::queue_summary(count, total)));
+            .set_summary_text(SharedString::from(crate::utils::queue_summary(
+                current_lang(&self.window()),
+                count,
+                total,
+            )));
     }
 
     /// Scroll the list so the now-playing track is centred, if it's visible.
@@ -399,9 +404,10 @@ impl TrackListController {
                     if let Some(window) = weak.upgrade() {
                         window
                             .global::<TrackListState>()
-                            .set_loading_text(SharedString::from(format!(
-                                "Analysing... {}/{}",
-                                scan_done, scan_total
+                            .set_loading_text(SharedString::from(i18n::analysing(
+                                current_lang(&window),
+                                scan_done as u64,
+                                scan_total as u64,
                             )));
                     }
                 }
@@ -409,6 +415,11 @@ impl TrackListController {
         })
         .unwrap();
     }
+}
+
+/// Idioma que está mostrando la interfaz.
+fn current_lang(window: &AppWindow) -> Lang {
+    Lang::from_u8(window.global::<I18n>().get_lang() as u8)
 }
 
 /// Process a single scan message. Returns `true` if the scan is finished.

@@ -2,6 +2,7 @@ import { Theme } from "theme.slint";
 import { PlayButton, SeekBar, IconButton, VolumeControl } from "controls.slint";
 import { RepeatButton } from "repeat_button.slint";
 import { NowPlaying, PlayState, TrackListState } from "globals.slint";
+import { I18n } from "i18n.slint";
 
 // Floating pill with transport, seek and volume. Repeat is in repeat_button.slint:
 // original player has no repeat mode, so none is drawn.
@@ -164,7 +165,7 @@ export component PlayerBar inherits Rectangle {
                             border-color: Theme.gold;
                             background: info-ta.has-hover ? Theme.gold-dim : transparent;
                             accessible-role: button;
-                            accessible-label: "About Open Folder";
+                            accessible-label: I18n.t.open-folder-about;
                             accessible-action-default => { menu-host.show-info = !menu-host.show-info; }
                             Text {
                                 text: "i";
@@ -183,7 +184,7 @@ export component PlayerBar inherits Rectangle {
                         x: 14px;
                         y: 42px;
                         width: parent.width - 28px;
-                        text: "Opens a folder without adding it to your library folders. AURUM remembers the last folder you opened.";
+                        text: I18n.t.open-folder-info;
                         color: Theme.text-muted;
                         font-size: 11px;
                         wrap: word-wrap;

@@ -35,6 +35,44 @@ export struct Texts {
     empty-library: string,
     no-tracks: string,
     search-folders: string,
+    // Barra superior y reproductor
+    about-title: string,
+    search-music: string,
+    back: string,
+    library: string,
+    select-folder-title: string,
+    open-folder-about: string,
+    open-folder-info: string,
+    repeat-off: string,
+    repeat-all: string,
+    repeat-one: string,
+    now-playing: string,
+    paused: string,
+    pick-track: string,
+    open-a-folder: string,
+    // Cola
+    queue: string,
+    col-artist: string,
+    col-title: string,
+    col-time: string,
+    col-date: string,
+    unknown-artist: string,
+    // About
+    version: string,
+    tagline: string,
+    dsd-by: string,
+    dsd-detail: string,
+    developed-by: string,
+    built-in-rust: string,
+    desc-rust: string,
+    desc-slint: string,
+    desc-symphonia: string,
+    desc-dsd: string,
+    desc-rodio: string,
+    desc-fjall: string,
+    desc-souvlaki: string,
+    origin: string,
+    license: string,
 }
 
 export global I18n {
@@ -42,4 +80,9 @@ export global I18n {
     // 0 = English (London), 1 = Castellano (Río de la Plata).
     in property <int> lang;
     callback set-language(int);
+
+    // "Unknown Artist" se guarda así; se traduce solo al mostrarlo.
+    public pure function artist(name: string) -> string {
+        name == "Unknown Artist" ? self.t.unknown-artist : name
+    }
 }

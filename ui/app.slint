@@ -67,7 +67,7 @@ export component AppWindow inherits Window {
     resize-border-width: 8px;
     background: transparent;
     title: NowPlaying.artist != "" && NowPlaying.title != ""
-        ? "AURUM - " + NowPlaying.artist + " - " + NowPlaying.title
+        ? "AURUM - " + I18n.artist(NowPlaying.artist) + " - " + NowPlaying.title
         : NowPlaying.title != ""
             ? "AURUM - " + NowPlaying.title
             : "AURUM";

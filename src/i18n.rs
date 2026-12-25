@@ -78,6 +78,41 @@ fn english() -> Texts {
         empty_library: "Your library is empty.".into(),
         no_tracks: "No tracks were found in your folders. Check that they contain audio and that the disk is connected.".into(),
         search_folders: "Search folders…".into(),
+        about_title: "About".into(),
+        search_music: "Search music...".into(),
+        back: "Back".into(),
+        library: "Library".into(),
+        select_folder_title: "Select music folder".into(),
+        open_folder_about: "About Open Folder".into(),
+        open_folder_info: "Opens a folder without adding it to your library folders. AURUM remembers the last folder you opened.".into(),
+        repeat_off: "Repeat: Off".into(),
+        repeat_all: "Repeat: All".into(),
+        repeat_one: "Repeat: One".into(),
+        now_playing: "Now playing".into(),
+        paused: "Paused".into(),
+        pick_track: "Pick a track from the queue".into(),
+        open_a_folder: "Open a folder with music".into(),
+        queue: "Queue".into(),
+        col_artist: "Artist".into(),
+        col_title: "Title".into(),
+        col_time: "Time".into(),
+        col_date: "Date".into(),
+        unknown_artist: "Unknown Artist".into(),
+        version: "Version".into(),
+        tagline: "A lightweight, folder-based hi-fi player for Linux.".into(),
+        dsd_by: "DSD decoding by ".into(),
+        dsd_detail: "A custom CIC + polyphase FIR decimator built for AURUM.".into(),
+        developed_by: "Developed by Orozco Sergio Sebastián".into(),
+        built_in_rust: "BUILT IN RUST".into(),
+        desc_rust: "The language AURUM is written in".into(),
+        desc_slint: "Native interface, no web engine".into(),
+        desc_symphonia: "FLAC, MP3, M4A and more, decoded in Rust".into(),
+        desc_dsd: "DSD decoding written for AURUM, single audio pipeline".into(),
+        desc_rodio: "Audio output at the device rate".into(),
+        desc_fjall: "Folder cache, opens at light speed".into(),
+        desc_souvlaki: "Media keys and system Now Playing (MPRIS / SMTC)".into(),
+        origin: "AURUM grew from slix-player by cetra3. The original engine and its spirit live on here, extended with DSD support and a new face.".into(),
+        license: "Free software under the AGPL-3.0 license.".into(),
     }
 }
 
@@ -117,7 +152,81 @@ fn castellano() -> Texts {
         empty_library: "Su biblioteca está vacía.".into(),
         no_tracks: "No se encontraron temas en sus carpetas. Compruebe que tengan audio y que el disco esté conectado.".into(),
         search_folders: "Buscar carpeta…".into(),
+        about_title: "Acerca de".into(),
+        search_music: "Buscar música...".into(),
+        back: "Volver".into(),
+        library: "Biblioteca".into(),
+        select_folder_title: "Elegir carpeta de música".into(),
+        open_folder_about: "Acerca de Open Folder".into(),
+        open_folder_info: "Abre una carpeta sin agregarla a las de la biblioteca. AURUM recuerda la última carpeta abierta.".into(),
+        repeat_off: "Repetir: No".into(),
+        repeat_all: "Repetir: Todo".into(),
+        repeat_one: "Repetir: Uno".into(),
+        now_playing: "En reproducción".into(),
+        paused: "En pausa".into(),
+        pick_track: "Elija un tema de la cola".into(),
+        open_a_folder: "Abra una carpeta con música".into(),
+        queue: "Cola".into(),
+        col_artist: "Artista".into(),
+        col_title: "Título".into(),
+        col_time: "Duración".into(),
+        col_date: "Fecha".into(),
+        unknown_artist: "Artista desconocido".into(),
+        version: "Versión".into(),
+        tagline: "Un reproductor hi-fi para Linux, liviano y organizado por carpetas.".into(),
+        dsd_by: "Decodificación DSD con ".into(),
+        dsd_detail: "Un decimador CIC + FIR polifásico propio, creado para AURUM.".into(),
+        developed_by: "Desarrollado por Orozco Sergio Sebastián".into(),
+        built_in_rust: "HECHO EN RUST".into(),
+        desc_rust: "El lenguaje en el que está escrito AURUM".into(),
+        desc_slint: "Interfaz nativa, sin motor web".into(),
+        desc_symphonia: "FLAC, MP3, M4A y más, decodificados en Rust".into(),
+        desc_dsd: "Decodificación DSD escrita para AURUM, con una sola cadena de audio".into(),
+        desc_rodio: "Salida de audio a la tasa del dispositivo".into(),
+        desc_fjall: "Caché de carpetas; se abren a la velocidad de la luz".into(),
+        desc_souvlaki: "Teclas multimedia y controles del sistema (MPRIS / SMTC)".into(),
+        origin: "AURUM nació de slix-player, de cetra3. El motor original y su espíritu siguen vivos aquí, con soporte DSD y una cara nueva.".into(),
+        license: "Software libre bajo la licencia AGPL-3.0.".into(),
     }
+}
+
+/// Artista para mostrar fuera de Slint (MPRIS).
+pub fn artist(lang: Lang, name: &str) -> String {
+    if name == "Unknown Artist" {
+        texts(lang).unknown_artist.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// Canales del archivo. Mono y Stereo son términos técnicos.
+pub fn channels(lang: Lang, n: u64) -> String {
+    match (n, lang) {
+        (1, _) => "Mono".to_string(),
+        (2, _) => "Stereo".to_string(),
+        (_, Lang::EnGb) => format!("{n} ch"),
+        (_, Lang::EsRp) => format!("{n} canales"),
+    }
+}
+
+/// Cantidad de temas de la cola. Singular solo con 1.
+pub fn track_count(lang: Lang, n: u64) -> String {
+    let noun = match (lang, n) {
+        (Lang::EnGb, 1) => "track",
+        (Lang::EnGb, _) => "tracks",
+        (Lang::EsRp, 1) => "tema",
+        (Lang::EsRp, _) => "temas",
+    };
+    format!("{} {noun}", thousands(lang, n))
+}
+
+/// Progreso del análisis de una carpeta.
+pub fn analysing(lang: Lang, done: u64, total: u64) -> String {
+    let verb = match lang {
+        Lang::EnGb => "Analysing...",
+        Lang::EsRp => "Analizando...",
+    };
+    format!("{verb} {}/{}", thousands(lang, done), thousands(lang, total))
 }
 
 /// Avisos de la Biblioteca. Se guarda el motivo y no la frase, para poder
@@ -258,6 +367,16 @@ mod tests {
         assert_eq!(gb_text(Lang::EsRp, 1_543_300_000_000), "1.543,3");
         assert_eq!(gb_text(Lang::EnGb, 1_543_970_000_000), "1,544.0");
         assert_eq!(gb_text(Lang::EsRp, 999_950_000), "1,0");
+    }
+
+    #[test]
+    fn textos_del_reproductor() {
+        assert_eq!(channels(Lang::EsRp, 2), "Stereo");
+        assert_eq!(channels(Lang::EsRp, 6), "6 canales");
+        assert_eq!(channels(Lang::EnGb, 6), "6 ch");
+        assert_eq!(track_count(Lang::EsRp, 1), "1 tema");
+        assert_eq!(track_count(Lang::EnGb, 1200), "1,200 tracks");
+        assert_eq!(analysing(Lang::EsRp, 3, 1500), "Analizando... 3/1.500");
     }
 
     #[test]

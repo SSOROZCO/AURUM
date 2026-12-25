@@ -88,7 +88,7 @@ export component TopBar inherits Rectangle {
             Rectangle {
                 width: 28px;
                 accessible-role: button;
-                accessible-label: root.show-library ? "Volver" : "Biblioteca";
+                accessible-label: root.show-library ? I18n.t.back : I18n.t.library;
                 accessible-action-default => { root.toggle-library(); }
                 Image {
                     x: 0;
@@ -112,7 +112,7 @@ export component TopBar inherits Rectangle {
                     x: 0;
                     width: parent.width;
                     horizontal-alignment: left;
-                    text: "About";
+                    text: I18n.t.about-title;
                     color: set-ta.has-hover ? Theme.gold-bright : Theme.text-secondary;
                     font-size: 13px;
                     vertical-alignment: center;
@@ -129,7 +129,7 @@ export component TopBar inherits Rectangle {
                     x: 0;
                     width: parent.width;
                     horizontal-alignment: left;
-                    text: "Settings";
+                    text: I18n.t.settings-title;
                     color: cfg-ta.has-hover ? Theme.gold-bright : Theme.text-secondary;
                     font-size: 13px;
                     vertical-alignment: center;
@@ -178,7 +178,7 @@ export component TopBar inherits Rectangle {
                         x: 0;
                         width: parent.width;
                         horizontal-alignment: left;
-                        text: root.show-library ? I18n.t.search-folders : "Search music...";
+                        text: root.show-library ? I18n.t.search-folders : I18n.t.search-music;
                         color: Theme.text-muted;
                         font-size: 13px;
                         vertical-alignment: center;

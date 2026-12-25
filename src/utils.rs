@@ -1,4 +1,5 @@
 use crate::db::TrackMeta;
+use crate::i18n::{self, Lang};
 use crate::TrackEntry;
 use slint::SharedString;
 
@@ -32,7 +33,11 @@ pub fn meta_to_track_entry(meta: &TrackMeta) -> TrackEntry {
 
 /// Badge labels derived from data the backend already has (file extension and
 /// the cached symphonia metadata). Returns empty strings when a value is unknown.
-pub fn tech_labels(path: &str, meta: Option<&TrackMeta>) -> (String, String, String) {
+pub fn tech_labels(
+    path: &str,
+    meta: Option<&TrackMeta>,
+    lang: Lang,
+) -> (String, String, String) {
     let format = std::path::Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
@@ -46,11 +51,7 @@ pub fn tech_labels(path: &str, meta: Option<&TrackMeta>) -> (String, String, Str
             } else {
                 format!("{:.1} kHz", hz)
             };
-            let channels = match m.channels {
-                1 => "Mono".to_string(),
-                2 => "Stereo".to_string(),
-                n => format!("{n} ch"),
-            };
+            let channels = i18n::channels(lang, m.channels as u64);
             (rate, channels)
         }
         None => (String::new(), String::new()),
@@ -59,7 +60,7 @@ pub fn tech_labels(path: &str, meta: Option<&TrackMeta>) -> (String, String, Str
 }
 
 /// "N tracks · H:MM:SS" summary for the queue header.
-pub fn queue_summary(count: usize, total_secs: f64) -> String {
+pub fn queue_summary(lang: Lang, count: usize, total_secs: f64) -> String {
     if count == 0 {
         return String::new();
     }
@@ -70,8 +71,7 @@ pub fn queue_summary(count: usize, total_secs: f64) -> String {
     } else {
         format!("{m}:{s:02}")
     };
-    let noun = if count == 1 { "track" } else { "tracks" };
-    format!("{count} {noun} · {dur}")
+    format!("{} · {dur}", i18n::track_count(lang, count as u64))
 }
 
 /// Tasas que PipeWire permite al grafo (clock.allowed-rates), si se puede leer.

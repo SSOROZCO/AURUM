@@ -2,6 +2,7 @@ import { Theme } from "theme.slint";
 import { Badge, EqBars } from "controls.slint";
 import { WaveformView } from "waveform.slint";
 import { NowPlaying, PlayState, TrackListState } from "globals.slint";
+import { I18n } from "i18n.slint";
 
 // Centre column: big cover (with reflection) + track info + real file badges.
 // Fields the backend does not have (album, genre, year, bit depth, quote,
@@ -100,7 +101,7 @@ export component NowPlayingView inherits Rectangle {
             spacing: 10px;
 
             Text {
-                text: NowPlaying.artist.to-uppercase();
+                text: I18n.artist(NowPlaying.artist).to-uppercase();
                 color: Theme.text-secondary;
                 font-size: 12px;
                 letter-spacing: 2px;
@@ -129,7 +130,7 @@ export component NowPlayingView inherits Rectangle {
                 }
                 Text {
                     horizontal-stretch: 0;
-                    text: PlayState.is-playing ? "Now playing" : "Paused";
+                    text: PlayState.is-playing ? I18n.t.now-playing : I18n.t.paused;
                     color: Theme.text-secondary;
                     font-size: 12px;
                     vertical-alignment: center;
@@ -163,7 +164,7 @@ export component NowPlayingView inherits Rectangle {
             }
 
             if !root.has-track && TrackListState.tracks.length > 0: Text {
-                text: "Elegí un track de la cola";
+                text: I18n.t.pick-track;
                 color: Theme.text-muted;
                 font-size: 13px;
             }
@@ -177,7 +178,7 @@ export component NowPlayingView inherits Rectangle {
         padding-bottom: root.bottom-reserve - 40px;
 
         Text {
-            text: "Abrí una carpeta con música";
+            text: I18n.t.open-a-folder;
             color: Theme.text-primary;
             font-size: 20px;
             horizontal-alignment: center;

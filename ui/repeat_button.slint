@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { I18n } from "i18n.slint";
 
 // Repeat button with three states (0 = Off, 1 = All, 2 = One).
 //
@@ -12,7 +13,7 @@ export component RepeatButton inherits Rectangle {
     callback clicked();
 
     property <bool> is-one: root.mode == 2;
-    property <string> label: root.mode == 0 ? "Repeat: Off" : (root.mode == 1 ? "Repeat: All" : "Repeat: One");
+    property <string> label: root.mode == 0 ? I18n.t.repeat-off : (root.mode == 1 ? I18n.t.repeat-all : I18n.t.repeat-one);
     // Glow is on for a short moment right after Repeat One is activated.
     property <bool> glow: false;
 
