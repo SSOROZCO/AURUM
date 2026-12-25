@@ -149,10 +149,10 @@ impl LibraryController {
     fn apply(&self, library: Library) {
         if let Some(w) = self.window.upgrade() {
             let stats = format!(
-                "{} álbumes, {} temas, {:.1} GB",
-                library.albums.len(),
-                library.tracks,
-                library.bytes as f64 / 1e9
+                "{} álbumes · {} temas · {} GB",
+                thousands(library.albums.len() as u64),
+                thousands(library.tracks as u64),
+                gb_text(library.bytes)
             );
             w.global::<LibraryState>().set_stats(stats.into());
         }
@@ -212,6 +212,25 @@ impl LibraryController {
         }
         self.rows.set_vec(rows);
     }
+}
+
+/// Entero con punto como separador de miles.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// GB decimales con un decimal. Se redondea en enteros antes de separar.
+fn gb_text(bytes: u64) -> String {
+    let tenths = bytes.saturating_add(50_000_000) / 100_000_000;
+    format!("{},{}", thousands(tenths / 10), tenths % 10)
 }
 
 fn row(kind: i32, letter: String, albums: Vec<AlbumItem>) -> AlbumRow {
@@ -515,6 +534,23 @@ mod tests {
             .collect();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(names, ["Cover.JPG", "back.jpg", "scan.png"]);
+    }
+
+    #[test]
+    fn miles() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1000), "1.000");
+        assert_eq!(thousands(17251), "17.251");
+        assert_eq!(thousands(1_000_000), "1.000.000");
+    }
+
+    #[test]
+    fn gigas() {
+        assert_eq!(gb_text(0), "0,0");
+        assert_eq!(gb_text(999_950_000), "1,0");
+        assert_eq!(gb_text(1_543_300_000_000), "1.543,3");
+        assert_eq!(gb_text(1_543_970_000_000), "1.544,0");
     }
 
     #[test]

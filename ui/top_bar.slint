@@ -86,6 +86,9 @@ export component TopBar inherits Rectangle {
 
             Rectangle {
                 width: 28px;
+                accessible-role: button;
+                accessible-label: root.show-library ? "Volver" : "Biblioteca";
+                accessible-action-default => { root.toggle-library(); }
                 Image {
                     x: 0;
                     y: (parent.height - self.height) / 2;
@@ -204,8 +207,12 @@ export component TopBar inherits Rectangle {
                             root.release-focus();
                         }
                         key-pressed(event) => {
-                            // Escape: clear the filter and return focus.
-                            if (event.text == Key.Escape) {
+                            // Ctrl+B: alterna la Biblioteca.
+                            if (event.modifiers.control && (event.text == "b" || event.text == "B")) {
+                                root.toggle-library();
+                                accept
+                            } else if (event.text == Key.Escape) {
+                                // Escape: clear the filter and return focus.
                                 if (!root.show-library) {
                                     self.text = "";
                                     TrackListState.filter-text = "";

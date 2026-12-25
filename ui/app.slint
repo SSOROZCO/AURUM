@@ -110,8 +110,8 @@ export component AppWindow inherits Window {
                 toggle-maximize => { root.maximized = !root.maximized; }
                 close => { root.hide(); }
                 release-focus => { key-handler.focus(); }
-                open-settings => { root.show-settings = true; }
-                open-config => { root.show-config = true; }
+                open-settings => { root.show-settings = true; key-handler.focus(); }
+                open-config => { root.show-config = true; key-handler.focus(); }
                 show-library: root.show-library;
                 toggle-library => { root.toggle-library(); }
             }
@@ -238,6 +238,10 @@ export component AppWindow inherits Window {
             // Ctrl+Q: quit.
             } else if (event.modifiers.control && (event.text == "q" || event.text == "Q")) {
                 root.hide();
+                accept
+            // Ctrl+B: alterna la Biblioteca.
+            } else if (event.modifiers.control && (event.text == "b" || event.text == "B")) {
+                root.toggle-library();
                 accept
             // Ctrl+Left / Ctrl+Right: previous / next track.
             } else if (event.modifiers.control && event.text == Key.LeftArrow) {
