@@ -32,6 +32,38 @@ component AddButton inherits Rectangle {
     }
 }
 
+component PanelButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 100px;
+    height: 32px;
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: Theme.line-strong;
+    background: ta.has-hover ? Theme.hover-fill : transparent;
+    opacity: self.enabled ? 1.0 : 0.4;
+    accessible-role: button;
+    accessible-label: self.label;
+    accessible-action-default => {
+        if (root.enabled) { root.clicked(); }
+    }
+
+    Text {
+        text: root.label;
+        color: Theme.text-primary;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 // Capa a ventana completa: un clic fuera del panel lo cierra.
 export component LibraryPanel inherits Rectangle {
     callback close();
@@ -60,20 +92,55 @@ export component LibraryPanel inherits Rectangle {
                 font-size: 14px;
                 font-weight: 700;
             }
-            for root-item in LibraryState.roots: VerticalLayout {
-                spacing: 2px;
-                // El nombre se envuelve: nunca se recorta.
+            for root-item[idx] in LibraryState.roots: HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    // El nombre se envuelve: nunca se recorta.
+                    Text {
+                        text: root-item.name;
+                        color: Theme.text-row;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root-item.path;
+                        color: Theme.text-muted;
+                        font-size: 10px;
+                        overflow: elide;
+                    }
+                }
+                PanelButton {
+                    width: 24px;
+                    height: 24px;
+                    label: "✕";
+                    accessible-label: "Quitar " + root-item.name;
+                    enabled: !LibraryState.scanning;
+                    clicked => { LibraryState.confirm-index = idx; }
+                }
+            }
+            if LibraryState.confirm-index >= 0: VerticalLayout {
+                spacing: 8px;
                 Text {
-                    text: root-item.name;
-                    color: Theme.text-row;
-                    font-size: 13px;
+                    text: "¿Quitar " + LibraryState.roots[LibraryState.confirm-index].name
+                        + " de la biblioteca? Se borra del índice, tus archivos no se tocan.";
+                    color: Theme.gold-bright;
+                    font-size: 12px;
                     wrap: word-wrap;
                 }
-                Text {
-                    text: root-item.path;
-                    color: Theme.text-muted;
-                    font-size: 10px;
-                    overflow: elide;
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    PanelButton {
+                        label: "Cancelar";
+                        clicked => { LibraryState.confirm-index = -1; }
+                    }
+                    PanelButton {
+                        label: "Quitar";
+                        enabled: !LibraryState.scanning;
+                        clicked => { LibraryState.remove-root(LibraryState.confirm-index); }
+                    }
                 }
             }
             if LibraryState.roots.length == 0: Text {
@@ -94,7 +161,13 @@ export component LibraryPanel inherits Rectangle {
             }
             HorizontalLayout {
                 alignment: start;
+                spacing: 8px;
                 AddButton { }
+                PanelButton {
+                    label: "Reescanear";
+                    enabled: !LibraryState.scanning && LibraryState.roots.length > 0;
+                    clicked => { LibraryState.rescan(); }
+                }
             }
         }
     }

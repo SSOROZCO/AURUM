@@ -169,6 +169,23 @@ impl TrackDatabase {
         self.persist()
     }
 
+    /// Borra del índice los temas y lo guardado por su ruta. No toca archivos.
+    pub fn remove_tracks(&self, paths: &[PathBuf]) -> Result<()> {
+        for path in paths {
+            let key = path.to_string_lossy();
+            self.tracks.remove(key.as_bytes())?;
+            self.peaks.remove(key.as_bytes())?;
+            self.covers.remove(key.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    pub fn remove_thumb<P: AsRef<Path>>(&self, folder: P) -> Result<()> {
+        let key = folder.as_ref().to_string_lossy().to_string();
+        self.thumbs.remove(key.as_bytes())?;
+        Ok(())
+    }
+
     pub fn has_tracks(&self) -> bool {
         self.tracks.iter().next().is_some()
     }

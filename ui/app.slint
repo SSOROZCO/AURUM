@@ -49,11 +49,14 @@ export component AppWindow inherits Window {
         TrackListState.filter-changed("");
         LibraryState.filter-changed("");
         LibraryState.panel-open = false;
+        LibraryState.confirm-index = -1;
         key-handler.focus();
     }
 
     function toggle-panel() {
-        LibraryState.notice = "";
+        // El aviso de un escaneo que termina con el panel cerrado no se pierde.
+        if (LibraryState.panel-open && !LibraryState.scanning) { LibraryState.notice = ""; }
+        LibraryState.confirm-index = -1;
         LibraryState.panel-open = !LibraryState.panel-open;
         key-handler.focus();
     }
@@ -233,6 +236,10 @@ export component AppWindow inherits Window {
                     root.show-config = false;
                 }
                 accept
+            // Esc cancela primero la confirmación.
+            } else if (LibraryState.panel-open && LibraryState.confirm-index >= 0 && event.text == Key.Escape) {
+                LibraryState.confirm-index = -1;
+                accept
             // Esc cierra primero el panel de carpetas.
             } else if (LibraryState.panel-open && event.text == Key.Escape) {
                 root.toggle-panel();
@@ -249,6 +256,7 @@ export component AppWindow inherits Window {
             // Ctrl+F or /: focus the search field.
             } else if ((event.modifiers.control && (event.text == "f" || event.text == "F")) || (plain && event.text == "/")) {
                 LibraryState.panel-open = false;
+                LibraryState.confirm-index = -1;
                 top-bar.focus-search();
                 accept
             // Ctrl+O: open a music folder.

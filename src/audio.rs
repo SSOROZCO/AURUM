@@ -92,8 +92,10 @@ fn extract_metadata(
 }
 
 /// Recursively collect audio files from a directory.
-pub fn collect_audio_files(folder: &Path) -> Result<Vec<PathBuf>> {
+pub fn collect_audio_files(folder: &Path) -> Result<(Vec<PathBuf>, usize)> {
     let mut paths = Vec::new();
+    // Subcarpetas que no se pudieron leer.
+    let mut skipped = 0;
 
     // Solo falla si no se puede abrir `folder`; lo de adentro se salta.
     for entry in std::fs::read_dir(folder)? {
@@ -108,8 +110,14 @@ pub fn collect_audio_files(folder: &Path) -> Result<Vec<PathBuf>> {
 
         if path.is_dir() {
             match collect_audio_files(&path) {
-                Ok(found) => paths.extend(found),
-                Err(e) => eprintln!("AURUM: se salta la carpeta {}: {e}", path.display()),
+                Ok((found, inner)) => {
+                    paths.extend(found);
+                    skipped += inner;
+                }
+                Err(e) => {
+                    skipped += 1;
+                    eprintln!("AURUM: se salta la carpeta {}: {e}", path.display());
+                }
             }
         }
 
@@ -129,7 +137,7 @@ pub fn collect_audio_files(folder: &Path) -> Result<Vec<PathBuf>> {
     }
 
     paths.sort();
-    Ok(paths)
+    Ok((paths, skipped))
 }
 
 /// Open a file and probe its container format.
@@ -492,7 +500,7 @@ mod tests_recorrido {
         mode(0o755);
         std::fs::remove_dir_all(&root).unwrap();
         if blocked {
-            assert_eq!(found.unwrap(), [root.join("a.flac")]);
+            assert_eq!(found.unwrap(), (vec![root.join("a.flac")], 1));
         }
         assert!(collect_audio_files(&root).is_err());
     }

@@ -7,7 +7,16 @@ use std::path::PathBuf;
 pub enum ScanMsg {
     Total(usize),
     Track(TrackEntry),
-    Done,
+    Done(ScanSummary),
+}
+
+#[derive(Default)]
+pub struct ScanSummary {
+    /// Archivos de audio encontrados, nuevos o no.
+    pub found: usize,
+    pub skipped: usize,
+    /// No se pudo leer la carpeta escaneada.
+    pub failed: bool,
 }
 
 /// Spawn a background thread that discovers and analyzes audio files in `folder`.
@@ -21,14 +30,16 @@ pub fn start_scan(
     std::thread::spawn(move || {
         use rayon::prelude::*;
 
-        let paths = match crate::audio::collect_audio_files(&folder) {
+        let (paths, skipped) = match crate::audio::collect_audio_files(&folder) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("Error scanning folder: {e}");
-                let _ = tx.try_send(ScanMsg::Done);
+                let summary = ScanSummary { failed: true, ..Default::default() };
+                let _ = tx.try_send(ScanMsg::Done(summary));
                 return;
             }
         };
+        let found = paths.len();
 
         let new_paths: Vec<_> = paths
             .into_iter()
@@ -62,6 +73,7 @@ pub fn start_scan(
             }
         });
 
-        let _ = tx.try_send(ScanMsg::Done);
+        let summary = ScanSummary { found, skipped, failed: false };
+        let _ = tx.try_send(ScanMsg::Done(summary));
     });
 }

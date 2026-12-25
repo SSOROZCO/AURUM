@@ -89,46 +89,104 @@ export component PlayerBar inherits Rectangle {
             y: 10px;
             width: 32px;
             height: 32px;
+            property <bool> show-info;
 
             IconButton {
                 icon-source: @image-url("icons/ellipsis.svg");
                 icon-size: 14px;
-                clicked => { menu.show(); }
+                clicked => {
+                    menu-host.show-info = false;
+                    menu.show();
+                }
             }
+            // El popup tiene siempre el alto máximo; crece la tarjeta de adentro.
             menu := PopupWindow {
                 x: parent.width - 200px;
-                y: -48px;
+                y: -128px;
                 width: 200px;
-                height: 40px;
+                height: 120px;
+                close-policy: PopupClosePolicy.close-on-click-outside;
+
+                // Clic en la zona transparente: cierra.
+                TouchArea { clicked => { menu.close(); } }
+
                 Rectangle {
+                    y: parent.height - self.height;
+                    height: menu-host.show-info ? 120px : 40px;
+                    animate height { duration: 150ms; easing: ease-out; }
                     border-radius: 8px;
                     background: Theme.bg-elevated;
                     border-width: 1px;
                     border-color: Theme.line-strong;
+                    clip: true;
+
+                    TouchArea { }
+
                     Rectangle {
-                        border-radius: 8px;
-                        background: item-ta.pressed ? Theme.pressed-fill : (item-ta.has-hover ? Theme.hover-fill : transparent);
-                    }
-                    HorizontalLayout {
-                        padding-left: 14px;
-                        padding-right: 14px;
-                        Text {
-                            text: "Open folder";
-                            color: Theme.text-row;
-                            font-size: 12px;
-                            vertical-alignment: center;
+                        y: 0;
+                        height: 40px;
+                        Rectangle {
+                            border-radius: 8px;
+                            background: item-ta.pressed ? Theme.pressed-fill : (item-ta.has-hover ? Theme.hover-fill : transparent);
                         }
-                        Text {
-                            horizontal-stretch: 0;
-                            text: "Ctrl+O";
-                            color: Theme.text-muted;
-                            font-size: 11px;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 40px;
+                            Text {
+                                text: "Open Folder";
+                                color: Theme.text-row;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                horizontal-stretch: 0;
+                                text: "Ctrl+O";
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        item-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                menu.close();
+                                root.load-folder();
+                            }
+                        }
+                        // Va después de item-ta para quedarse con su propio clic.
+                        Rectangle {
+                            x: parent.width - 32px;
+                            y: 11px;
+                            width: 18px;
+                            height: 18px;
+                            border-radius: 9px;
+                            border-width: 1px;
+                            border-color: Theme.gold;
+                            background: info-ta.has-hover ? Theme.gold-dim : transparent;
+                            accessible-role: button;
+                            accessible-label: "About Open Folder";
+                            accessible-action-default => { menu-host.show-info = !menu-host.show-info; }
+                            Text {
+                                text: "i";
+                                color: Theme.gold;
+                                font-size: 11px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            info-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { menu-host.show-info = !menu-host.show-info; }
+                            }
                         }
                     }
-                    item-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.load-folder(); }
+                    if menu-host.show-info: Text {
+                        x: 14px;
+                        y: 42px;
+                        width: parent.width - 28px;
+                        text: "Opens a folder without adding it to your library folders. AURUM remembers the last folder you opened.";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        wrap: word-wrap;
                     }
                 }
             }

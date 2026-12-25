@@ -46,6 +46,10 @@ export global LibraryState {
     in-out property <string> notice;
     in-out property <bool> panel-open;
     callback add-root();
+    callback rescan();
+    callback remove-root(int);
+    // Raíz que espera confirmación para quitarse; -1 es ninguna.
+    in-out property <int> confirm-index: -1;
 }
 
 export global NowPlaying {

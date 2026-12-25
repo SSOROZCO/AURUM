@@ -431,7 +431,7 @@ fn process_scan_msg(
             *scan_done += 1;
             false
         }
-        ScanMsg::Done => true,
+        ScanMsg::Done(_) => true,
     }
 }
 

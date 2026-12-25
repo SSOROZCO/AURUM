@@ -643,6 +643,7 @@ impl App {
         self.register_load_folder();
         self.register_album_clicked();
         self.register_add_root();
+        self.register_manage_roots();
         self.register_open_url();
         self.register_background();
         self.register_track_selected();
@@ -696,6 +697,27 @@ impl App {
                 app.picking_root.set(false);
             })
             .unwrap();
+        });
+    }
+
+    fn register_manage_roots(self: &Rc<Self>) {
+        let window = self.window();
+        let state = window.global::<LibraryState>();
+        let app = self.clone();
+        state.on_rescan(move || app.library.rescan());
+        let app = self.clone();
+        state.on_remove_root(move |index| {
+            let Some(root) = app.library.remove_root(index) else {
+                return;
+            };
+            // Si no se olvida, el arranque vuelve a escanear lo quitado.
+            let under = crate::library::prefixes(&root)
+                .iter()
+                .any(|r| app.last_folder.borrow().starts_with(r));
+            if under {
+                *app.last_folder.borrow_mut() = PathBuf::new();
+                app.save_state();
+            }
         });
     }
 

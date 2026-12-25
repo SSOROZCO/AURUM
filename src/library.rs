@@ -1,6 +1,6 @@
 //! Vista Biblioteca: una carpeta de la base es un álbum.
 use crate::db::{TrackDatabase, TrackMeta};
-use crate::scan::{start_scan, ScanMsg};
+use crate::scan::{start_scan, ScanMsg, ScanSummary};
 use crate::{AlbumItem, AlbumRow, AppWindow, LibraryState, RootItem};
 use image::DynamicImage;
 use rayon::prelude::*;
@@ -134,9 +134,10 @@ impl LibraryController {
         let db = self.db.clone();
         let (tx, rx) = async_channel::bounded(1);
         let lock = self.load_lock.clone();
+        let roots = self.roots.borrow().clone();
         std::thread::spawn(move || {
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = tx.send_blocking(load(&db));
+            let _ = tx.send_blocking(load(&db, &roots));
         });
         let this = self.clone();
         let task = slint::spawn_local(async move {
@@ -196,10 +197,8 @@ impl LibraryController {
             .borrow()
             .iter()
             .map(|root| {
-                // "/" no tiene nombre: se muestra la ruta.
-                let name = root.file_name().unwrap_or(root.as_os_str());
                 RootItem {
-                    name: name.to_string_lossy().as_ref().into(),
+                    name: root_name(root).into(),
                     path: root.to_string_lossy().as_ref().into(),
                 }
             })
@@ -223,18 +222,16 @@ impl LibraryController {
             state.set_notice("No se puede leer esa carpeta.".into());
             return;
         }
-        // La tarea se programa antes de guardar: si falla, no queda una raíz sin escanear.
-        // Sin límite: scan usa try_send y no puede perderse el Done.
-        let (tx, rx) = async_channel::unbounded();
+        // La tarea se programa antes de guardar y corre después de salir de aquí.
         let this = self.clone();
+        let root = folder.clone();
         let task = slint::spawn_local(async move {
-            while let Ok(msg) = rx.recv().await {
-                if matches!(msg, ScanMsg::Done) {
-                    break;
-                }
+            if !this.roots.borrow().contains(&root) {
+                return;
             }
-            this.scan_finished.set(true);
-            this.reload();
+            let summary = scan_root(this.db.clone(), root.clone()).await;
+            let notes = verdict(&root_name(&root), &summary).filter(|_| summary.failed);
+            this.finish_scan(notes.into_iter().collect(), summary.skipped);
         });
         if let Err(e) = task {
             eprintln!("AURUM biblioteca: no se pudo seguir el escaneo: {e}");
@@ -254,7 +251,82 @@ impl LibraryController {
         self.publish_roots();
         state.set_notice(SharedString::default());
         state.set_scanning(true);
-        start_scan(folder, self.db.clone(), HashSet::new(), tx);
+    }
+
+    fn finish_scan(self: &Rc<Self>, mut notes: Vec<String>, skipped: usize) {
+        match skipped {
+            0 => {}
+            1 => notes.push("Se saltó 1 carpeta que no se pudo leer.".into()),
+            n => notes.push(format!("Se saltaron {n} carpetas que no se pudieron leer.")),
+        }
+        if let Some(w) = self.window.upgrade() {
+            w.global::<LibraryState>().set_notice(notes.join("\n").into());
+        }
+        self.scan_finished.set(true);
+        self.reload();
+    }
+
+    /// Reescanea las raíces de a una y quita los temas cuyo archivo ya no existe.
+    pub fn rescan(self: &Rc<Self>) {
+        let Some(w) = self.window.upgrade() else { return };
+        let state = w.global::<LibraryState>();
+        let roots = self.roots.borrow().clone();
+        if state.get_scanning() || roots.is_empty() {
+            return;
+        }
+        state.set_confirm_index(-1);
+        state.set_notice(SharedString::default());
+        state.set_scanning(true);
+        let this = self.clone();
+        let task = slint::spawn_local(async move {
+            let (mut notes, mut skipped) = (Vec::new(), 0);
+            for root in roots {
+                let name = root_name(&root);
+                let summary = scan_root(this.db.clone(), root.clone()).await;
+                skipped += summary.skipped;
+                if let Some(note) = verdict(&name, &summary) {
+                    notes.push(note);
+                } else if let Err(e) = clean_ghosts(this.db.clone(), root).await {
+                    eprintln!("AURUM biblioteca: no se pudo limpiar {name}: {e}");
+                    notes.push(format!("No se pudo limpiar {name}."));
+                }
+            }
+            this.finish_scan(notes, skipped);
+        });
+        if let Err(e) = task {
+            eprintln!("AURUM biblioteca: no se pudo reescanear: {e}");
+            state.set_scanning(false);
+        }
+    }
+
+    /// Quita la raíz y sus temas del índice. Devuelve la raíz quitada.
+    pub fn remove_root(self: &Rc<Self>, index: i32) -> Option<PathBuf> {
+        let w = self.window.upgrade()?;
+        let state = w.global::<LibraryState>();
+        state.set_confirm_index(-1);
+        if state.get_scanning() {
+            return None;
+        }
+        let index = usize::try_from(index).ok()?;
+        let mut roots = self.roots.borrow().clone();
+        if index >= roots.len() {
+            return None;
+        }
+        let root = roots.remove(index);
+        let gone = prefixes(&root);
+        // Primero los temas: si algo falla, la raíz sigue y se puede reintentar.
+        let result = purge(&self.db, |p| gone.iter().any(|g| p.starts_with(g)))
+            .and_then(|_| self.db.put_library_roots(&roots));
+        if let Err(e) = result {
+            eprintln!("AURUM biblioteca: no se pudo quitar la raíz: {e}");
+            state.set_notice("No se pudo quitar la carpeta.".into());
+            return None;
+        }
+        state.set_notice(SharedString::default());
+        self.roots.replace(roots);
+        self.publish_roots();
+        self.reload();
+        Some(root)
     }
 
     /// Carpeta del álbum, o None si el id no existe.
@@ -343,6 +415,89 @@ fn resolved(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// La raíz tal como se guardó y con sus enlaces resueltos.
+pub fn prefixes(root: &Path) -> [PathBuf; 2] {
+    [root.to_path_buf(), resolved(root)]
+}
+
+/// Sin raíces se ve todo.
+fn is_visible(path: &Path, roots: &[PathBuf]) -> bool {
+    roots.is_empty() || roots.iter().any(|r| path.starts_with(r))
+}
+
+fn root_name(root: &Path) -> String {
+    // "/" no tiene nombre: se muestra la ruta.
+    root.file_name().unwrap_or(root.as_os_str()).to_string_lossy().into_owned()
+}
+
+/// Motivo para no borrar nada de una raíz, si lo hay.
+fn verdict(name: &str, summary: &ScanSummary) -> Option<String> {
+    if summary.failed {
+        Some(format!("No se pudo leer {name}, se conserva como estaba."))
+    } else if summary.found == 0 {
+        Some(format!("No se encontró música en {name}, se conserva como estaba."))
+    } else {
+        None
+    }
+}
+
+fn is_missing(path: &Path) -> bool {
+    std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Fantasma: el archivo no existe y su carpeta existente más cercana, dentro
+/// de la raíz, tiene contenido. Vacía puede ser un punto de montaje sin disco.
+fn is_ghost(path: &Path, root: &Path) -> bool {
+    if !path.starts_with(root) || !is_missing(path) {
+        return false;
+    }
+    let nearest = path
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root))
+        .find(|dir| !is_missing(dir));
+    nearest.is_some_and(|dir| {
+        std::fs::read_dir(dir).is_ok_and(|mut entries| matches!(entries.next(), Some(Ok(_))))
+    })
+}
+
+/// Borra del índice los temas elegidos y las miniaturas de carpetas sin temas.
+fn purge(db: &TrackDatabase, gone: impl Fn(&Path) -> bool) -> anyhow::Result<()> {
+    let (removed, kept): (Vec<PathBuf>, Vec<PathBuf>) =
+        db.list_all_track_metas()?.into_iter().map(|m| m.path).partition(|p| gone(p));
+    let alive: HashSet<&Path> = kept.iter().filter_map(|p| p.parent()).collect();
+    let empty: HashSet<&Path> =
+        removed.iter().filter_map(|p| p.parent()).filter(|f| !alive.contains(f)).collect();
+    db.remove_tracks(&removed)?;
+    for folder in empty {
+        db.remove_thumb(folder)?;
+    }
+    db.persist()
+}
+
+async fn scan_root(db: Arc<TrackDatabase>, folder: PathBuf) -> ScanSummary {
+    // Sin límite: scan usa try_send y no puede perderse el Done.
+    let (tx, rx) = async_channel::unbounded();
+    start_scan(folder, db, HashSet::new(), tx);
+    while let Ok(msg) = rx.recv().await {
+        if let ScanMsg::Done(summary) = msg {
+            return summary;
+        }
+    }
+    ScanSummary { failed: true, ..Default::default() }
+}
+
+/// Comprueba los archivos en un hilo aparte para no frenar la interfaz.
+async fn clean_ghosts(db: Arc<TrackDatabase>, root: PathBuf) -> anyhow::Result<()> {
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let roots = prefixes(&root);
+        let result = purge(&db, |p| roots.iter().any(|r| is_ghost(p, r)));
+        let _ = tx.send_blocking(result);
+    });
+    rx.recv().await?
+}
+
 /// Entero con punto como separador de miles.
 fn thousands(n: u64) -> String {
     let digits = n.to_string();
@@ -366,8 +521,10 @@ fn row(kind: i32, letter: String, albums: Vec<AlbumItem>) -> AlbumRow {
     AlbumRow { kind, letter: letter.into(), albums: ModelRc::new(VecModel::from(albums)) }
 }
 
-fn load(db: &TrackDatabase) -> anyhow::Result<Library> {
-    let metas = db.list_all_track_metas()?;
+fn load(db: &TrackDatabase, roots: &[PathBuf]) -> anyhow::Result<Library> {
+    let mut metas = db.list_all_track_metas()?;
+    let shown: Vec<PathBuf> = roots.iter().flat_map(|r| prefixes(r)).collect();
+    metas.retain(|m| is_visible(&m.path, &shown));
     // Un archivo ausente o un disco sin montar solo queda fuera de los GB.
     let bytes = metas
         .iter()
@@ -676,6 +833,37 @@ mod tests {
         assert_eq!(check("/m"), Some(Overlap::Contains));
         assert_eq!(check("/m/Rock2"), None);
         assert_eq!(check("/m/Jazz/Estudio"), None);
+    }
+
+    #[test]
+    fn filtro_por_raices() {
+        let roots = [PathBuf::from("/m/Rock")];
+        assert!(is_visible(Path::new("/m/Jazz/a.flac"), &[]));
+        assert!(is_visible(Path::new("/m/Rock/x/a.flac"), &roots));
+        assert!(!is_visible(Path::new("/m/Rock2/a.flac"), &roots));
+    }
+
+    #[test]
+    fn fantasmas_y_discos_ausentes() {
+        let root = std::env::temp_dir().join(format!("aurum-fantasmas-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("disco")).unwrap();
+        std::fs::write(root.join("hay.flac"), b"").unwrap();
+        assert!(is_ghost(&root.join("borrado.flac"), &root));
+        assert!(is_ghost(&root.join("Album/borrado.flac"), &root));
+        assert!(!is_ghost(&root.join("hay.flac"), &root));
+        // Punto de montaje vacío y raíz ausente: se conserva.
+        assert!(!is_ghost(&root.join("disco/Album/a.flac"), &root));
+        let absent = root.join("no-esta");
+        assert!(!is_ghost(&absent.join("a.flac"), &absent));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn no_borra_sin_lectura_o_sin_musica() {
+        let failed = ScanSummary { failed: true, ..Default::default() };
+        assert!(verdict("x", &failed).is_some());
+        assert!(verdict("x", &ScanSummary::default()).is_some());
+        assert!(verdict("x", &ScanSummary { found: 1, ..Default::default() }).is_none());
     }
 
     #[test]
