@@ -183,18 +183,31 @@ fn load(db: &TrackDatabase) -> anyhow::Result<Library> {
 }
 
 fn group(metas: &[TrackMeta]) -> Vec<Album> {
-    let mut folders: HashMap<&Path, BTreeSet<String>> = HashMap::new();
+    // Por carpeta: formatos presentes y un archivo DSD representante.
+    let mut folders: HashMap<&Path, (BTreeSet<String>, Option<&Path>)> = HashMap::new();
     for meta in metas {
         let Some(folder) = meta.path.parent() else { continue };
-        folders.entry(folder).or_default().insert(format_label(&meta.path));
+        let label = format_label(&meta.path);
+        let (formats, dsd_file) = folders.entry(folder).or_default();
+        if label == "DSD" {
+            // La menor ruta, para que no dependa del orden de la base.
+            let path = meta.path.as_path();
+            *dsd_file = Some(dsd_file.map_or(path, |p| p.min(path)));
+        }
+        formats.insert(label);
     }
     let mut albums: Vec<Album> = folders
         .into_iter()
-        .map(|(folder, mut formats)| {
-            let format = match formats.len() {
+        .map(|(folder, (mut formats, dsd_file))| {
+            let mut format = match formats.len() {
                 1 => formats.pop_first().unwrap_or_default(),
                 _ => "MIXTO".to_string(),
             };
+            if format == "DSD" {
+                if let Some(path) = dsd_file {
+                    format = read_dsd_label(path).to_string();
+                }
+            }
             album(display_name(folder), format)
         })
         .collect();
@@ -205,12 +218,31 @@ fn group(metas: &[TrackMeta]) -> Vec<Album> {
     albums
 }
 
-/// TrackMeta guarda para DSD la tasa de salida, no la nativa: etiqueta "DSD".
+/// Familia del archivo según su extensión; DSF y DFF son "DSD".
 fn format_label(path: &Path) -> String {
     let ext = path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
     match ext.as_str() {
         "DSF" | "DFF" => "DSD".to_string(),
         _ => ext,
+    }
+}
+
+/// Lee un solo encabezado. Si falla o entra en pánico, queda "DSD".
+fn read_dsd_label(path: &Path) -> &'static str {
+    match std::panic::catch_unwind(|| crate::dsd::parse_dsd_header(path)) {
+        Ok(Ok(info)) => dsd_label(info.sample_rate),
+        _ => "DSD",
+    }
+}
+
+/// Etiqueta según la tasa nativa en Hz.
+fn dsd_label(sample_rate: usize) -> &'static str {
+    match sample_rate {
+        2_822_400 => "DSD64",
+        5_644_800 => "DSD128",
+        11_289_600 => "DSD256",
+        22_579_200 => "DSD512",
+        _ => "DSD",
     }
 }
 
@@ -316,6 +348,16 @@ mod tests {
         assert_eq!(letter("A\u{301}gaetis"), 'A');
         assert!(!normalize("Ñandú").contains("nandu"));
         assert!(normalize("Björk").contains("bjork"));
+    }
+
+    #[test]
+    fn etiquetas_dsd() {
+        assert_eq!(dsd_label(2_822_400), "DSD64");
+        assert_eq!(dsd_label(5_644_800), "DSD128");
+        assert_eq!(dsd_label(11_289_600), "DSD256");
+        assert_eq!(dsd_label(22_579_200), "DSD512");
+        assert_eq!(dsd_label(3_072_000), "DSD");
+        assert_eq!(dsd_label(48_000), "DSD");
     }
 
     #[test]
