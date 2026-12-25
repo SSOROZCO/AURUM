@@ -1,5 +1,6 @@
 import { Theme } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
+import { I18n } from "i18n.slint";
 
 component Link inherits Rectangle {
     in property <string> label;
@@ -237,7 +238,7 @@ export component ConfigPanel inherits Rectangle {
 
     Rectangle {
         width: min(560px, parent.width - 32px);
-        height: min(740px, parent.height - 32px);
+        height: min(820px, parent.height - 32px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: 16px;
@@ -249,123 +250,148 @@ export component ConfigPanel inherits Rectangle {
         clip: true;
         TouchArea { }
 
-        VerticalLayout {
-            padding: 36px;
-            spacing: 14px;
+        // Con desplazamiento: en ventanas bajas no se corta nada.
+        ScrollView {
+            width: 100%;
+            height: 100%;
+            VerticalLayout {
+                padding: 36px;
+                spacing: 14px;
 
-            HorizontalLayout {
+                HorizontalLayout {
+                    Text {
+                        text: I18n.t.settings-title;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        letter-spacing: 3px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        width: 28px; height: 28px; border-radius: 6px;
+                        background: close-ta.has-hover ? Theme.hover-fill : transparent;
+                        Image {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 12px; height: 12px;
+                            source: @image-url("icons/xmark.svg");
+                            colorize: Theme.text-secondary;
+                            image-fit: contain;
+                        }
+                        close-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.close(); }
+                        }
+                    }
+                }
+
+                // El título es bilingüe y los nombres no se traducen.
                 Text {
-                    text: "Settings";
+                    text: "LANGUAGE / IDIOMA";
                     color: Theme.text-muted;
                     font-size: 11px;
                     letter-spacing: 3px;
-                    vertical-alignment: center;
                 }
-                Rectangle { horizontal-stretch: 1; }
-                Rectangle {
-                    width: 28px; height: 28px; border-radius: 6px;
-                    background: close-ta.has-hover ? Theme.hover-fill : transparent;
-                    Image {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        width: 12px; height: 12px;
-                        source: @image-url("icons/xmark.svg");
-                        colorize: Theme.text-secondary;
-                        image-fit: contain;
+                HorizontalLayout {
+                    spacing: 12px;
+                    ActionButton {
+                        label: I18n.lang == 0 ? "● English (London)" : "English (London)";
+                        clicked => { I18n.set-language(0); }
                     }
-                    close-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.close(); }
+                    ActionButton {
+                        label: I18n.lang == 1 ? "● Castellano (Río de la Plata)" : "Castellano (Río de la Plata)";
+                        clicked => { I18n.set-language(1); }
                     }
+                    Rectangle { horizontal-stretch: 1; }
                 }
-            }
 
-            Text {
-                text: "BACKGROUND";
-                color: Theme.text-muted;
-                font-size: 11px;
-                letter-spacing: 3px;
-            }
-            Text {
-                text: root.background-name == "" ? "Built-in mountain" : root.background-name;
-                color: Theme.text-secondary;
-                font-size: 13px;
-                wrap: word-wrap;
-            }
-            Text {
-                text: "JPG or WebP, around 1920 × 1080 works best. Larger images are scaled down automatically.";
-                color: Theme.text-muted;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
-                spacing: 12px;
-                ActionButton {
-                    label: "Choose image…";
-                    clicked => { root.choose-background(); }
-                }
-                ActionButton {
-                    label: "Reset";
-                    clicked => { root.reset-background(); }
-                }
-                Rectangle { horizontal-stretch: 1; }
-            }
-            HorizontalLayout {
-                spacing: 12px;
-                Text { text: "Glass"; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; }
-                ActionButton { label: root.glass-level == 0 ? "● Off" : "Off"; clicked => { root.set-glass(0); } }
-                ActionButton { label: root.glass-level == 1 ? "● Dream" : "Dream"; clicked => { root.set-glass(1); } }
-                ActionButton { label: root.glass-level == 2 ? "● Clear" : "Clear"; clicked => { root.set-glass(2); } }
-                Rectangle { horizontal-stretch: 1; }
-            }
-            HorizontalLayout {
-                spacing: 12px;
-                Text { text: "Dim"; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; }
-                ActionButton { label: root.dim-level == 0 ? "● Soft" : "Soft"; clicked => { root.set-dim(0); } }
-                ActionButton { label: root.dim-level == 1 ? "● Balanced" : "Balanced"; clicked => { root.set-dim(1); } }
-                ActionButton { label: root.dim-level == 2 ? "● Deep" : "Deep"; clicked => { root.set-dim(2); } }
-                Rectangle { horizontal-stretch: 1; }
-            }
-            HorizontalLayout {
-                spacing: 12px;
-                Text { text: "Pure dark"; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; }
-                ActionButton {
-                    label: root.pure-dark ? "On" : "Off";
-                    clicked => { root.toggle-pure-dark(); }
-                }
-                Rectangle { horizontal-stretch: 1; }
-            }
-            Text { text: "OUTPUT"; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
-            Text { text: root.output-status; color: Theme.text-secondary; font-size: 13px; }
-            HorizontalLayout {
-                spacing: 8px;
-                ActionButton { label: root.output-rate == 48000 ? "● 48" : "48"; clicked => { root.set-output-rate(48000); } }
-                ActionButton { label: root.output-rate == 88200 ? "● 88.2" : "88.2"; clicked => { root.set-output-rate(88200); } }
-                ActionButton { label: root.output-rate == 96000 ? "● 96" : "96"; clicked => { root.set-output-rate(96000); } }
-                ActionButton { label: root.output-rate == 176400 ? "● 176.4" : "176.4"; clicked => { root.set-output-rate(176400); } }
-                Rectangle { horizontal-stretch: 1; }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                ActionButton { label: root.output-rate == 192000 ? "● 192" : "192"; clicked => { root.set-output-rate(192000); } }
-                ActionButton { label: root.output-rate == 352800 ? "● 352.8" : "352.8"; clicked => { root.set-output-rate(352800); } }
-                ActionButton { label: root.output-rate == 384000 ? "● 384" : "384"; clicked => { root.set-output-rate(384000); } }
-                Text { text: "kHz · applies on restart"; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
-                Rectangle { horizontal-stretch: 1; }
-            }
-            Text { text: "SHORTCUTS"; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
-            HorizontalLayout {
-                spacing: 32px;
                 Text {
-                    text: "Space — Play / Pause\n← → — Seek 5 s\nShift ← → — Seek 30 s\n0–9 — Jump to 0–90%\nHome — Restart track\nCtrl ← → — Previous / Next\n↑ ↓ — Volume\nM — Mute";
-                    color: Theme.text-secondary; font-size: 12px;
+                    text: I18n.t.background-heading;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    letter-spacing: 3px;
                 }
                 Text {
-                    text: "S — Shuffle\nR — Repeat Off → All → One\nL — Go to playing track\nCtrl+F or / — Search\nEnter — Play first match\nEsc — Clear search\nCtrl+O — Open Folder\nCtrl+B — Library\nCtrl+Q — Quit";
-                    color: Theme.text-secondary; font-size: 12px;
+                    text: root.background-name == "" ? I18n.t.builtin-background : root.background-name;
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
                 }
+                Text {
+                    text: I18n.t.background-hint;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    ActionButton {
+                        label: I18n.t.choose-image;
+                        clicked => { root.choose-background(); }
+                    }
+                    ActionButton {
+                        label: I18n.t.reset;
+                        clicked => { root.reset-background(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text { text: "Glass"; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; }
+                    ActionButton { label: root.glass-level == 0 ? "● " + I18n.t.off : I18n.t.off; clicked => { root.set-glass(0); } }
+                    ActionButton { label: root.glass-level == 1 ? "● Dream" : "Dream"; clicked => { root.set-glass(1); } }
+                    ActionButton { label: root.glass-level == 2 ? "● Clear" : "Clear"; clicked => { root.set-glass(2); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text { text: I18n.t.dim; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; }
+                    ActionButton { label: root.dim-level == 0 ? "● " + I18n.t.soft : I18n.t.soft; clicked => { root.set-dim(0); } }
+                    ActionButton { label: root.dim-level == 1 ? "● " + I18n.t.balanced : I18n.t.balanced; clicked => { root.set-dim(1); } }
+                    ActionButton { label: root.dim-level == 2 ? "● " + I18n.t.deep : I18n.t.deep; clicked => { root.set-dim(2); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text { text: "Pure dark"; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; }
+                    ActionButton {
+                        label: root.pure-dark ? I18n.t.on : I18n.t.off;
+                        clicked => { root.toggle-pure-dark(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Text { text: I18n.t.output-heading; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
+                Text { text: root.output-status; color: Theme.text-secondary; font-size: 13px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ActionButton { label: root.output-rate == 48000 ? "● 48" : "48"; clicked => { root.set-output-rate(48000); } }
+                    ActionButton { label: root.output-rate == 88200 ? "● 88.2" : "88.2"; clicked => { root.set-output-rate(88200); } }
+                    ActionButton { label: root.output-rate == 96000 ? "● 96" : "96"; clicked => { root.set-output-rate(96000); } }
+                    ActionButton { label: root.output-rate == 176400 ? "● 176.4" : "176.4"; clicked => { root.set-output-rate(176400); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ActionButton { label: root.output-rate == 192000 ? "● 192" : "192"; clicked => { root.set-output-rate(192000); } }
+                    ActionButton { label: root.output-rate == 352800 ? "● 352.8" : "352.8"; clicked => { root.set-output-rate(352800); } }
+                    ActionButton { label: root.output-rate == 384000 ? "● 384" : "384"; clicked => { root.set-output-rate(384000); } }
+                    Text { text: I18n.t.rate-hint; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Text { text: I18n.t.shortcuts-heading; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
+                HorizontalLayout {
+                    spacing: 32px;
+                    Text {
+                        text: I18n.t.shortcuts-left;
+                        color: Theme.text-secondary; font-size: 12px;
+                    }
+                    Text {
+                        text: I18n.t.shortcuts-right;
+                        color: Theme.text-secondary; font-size: 12px;
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
             }
-            Rectangle { vertical-stretch: 1; }
         }
     }
 }

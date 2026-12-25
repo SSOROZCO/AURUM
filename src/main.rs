@@ -2,6 +2,7 @@ mod app;
 mod audio;
 mod db;
 mod dsd;
+mod i18n;
 mod library;
 mod mpris;
 mod brugv;

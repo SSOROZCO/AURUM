@@ -1,11 +1,12 @@
 use rodio::Source;
 use crate::db::{PlayerState, TrackDatabase};
+use crate::i18n::{self, Lang};
 use crate::library::LibraryController;
 use crate::mpris::{MprisControls, MprisTrackInfo};
 use crate::state::{RepeatMode, WaveformResult, POLL_INTERVAL_MS, SAVE_INTERVAL_TICKS};
 use crate::track_list::TrackListController;
 use crate::utils::{format_duration_secs, meta_to_track_entry, tech_labels};
-use crate::{waveform, AppWindow, LibraryState, NowPlaying, PlayState, TrackListState, TrackEntry};
+use crate::{waveform, AppWindow, I18n, LibraryState, NowPlaying, PlayState, TrackListState, TrackEntry};
 use anyhow::Result;
 use slint::{ComponentHandle, SharedString};
 use souvlaki::{MediaPlayback, MediaPosition};
@@ -645,6 +646,7 @@ impl App {
         self.register_add_root();
         self.register_manage_roots();
         self.register_open_url();
+        self.register_language();
         self.register_background();
         self.register_track_selected();
         self.register_play_pause();
@@ -841,16 +843,42 @@ impl App {
         }
     }
 
+    fn lang(&self) -> Lang {
+        Lang::from_u8(self.db.get_language())
+    }
+
+    fn apply_language(&self, lang: Lang) {
+        let window = self.window();
+        let tr = window.global::<I18n>();
+        tr.set_t(i18n::texts(lang));
+        tr.set_lang(lang.as_u8() as i32);
+        // Lo dinámico se rehace acá.
+        let status = self.output_status_text(lang, self.db.get_output_rate());
+        window.set_output_status(status.into());
+    }
+
+    fn register_language(self: &Rc<Self>) {
+        self.apply_language(self.lang());
+        let app = self.clone();
+        self.window().global::<I18n>().on_set_language(move |value| {
+            let lang = Lang::from_u8(value as u8);
+            if let Err(e) = app.db.put_language(lang.as_u8()) {
+                eprintln!("AURUM: no se pudo guardar el idioma: {e}");
+            }
+            app.apply_language(lang);
+        });
+    }
+
     // Texto de OUTPUT: tasa real del stream y, si la elegida no está en
     // clock.allowed-rates de PipeWire, aviso de que el servidor remuestrea.
-    fn output_status_text(&self, chosen: u32) -> String {
+    fn output_status_text(&self, lang: Lang, chosen: u32) -> String {
         let fmt = |r: u32| if r % 1000 == 0 { format!("{} kHz", r / 1000) }
             else { format!("{:.1} kHz", r as f32 / 1000.0) };
         let allowed = crate::utils::pipewire_allowed_rates();
         match allowed {
             Some(list) if !list.contains(&chosen) =>
-                format!("{} chosen \u{b7} PipeWire caps it, running at {}",
-                    fmt(chosen), fmt(crate::utils::effective_output_rate(chosen))),
+                i18n::output_capped(lang, &fmt(chosen),
+                    &fmt(crate::utils::effective_output_rate(chosen))),
             _ => fmt(self.output_rate),
         }
     }
@@ -861,8 +889,6 @@ impl App {
         self.window().set_glass_level(self.db.get_glass_level() as i32);
         self.window().set_dim_level(self.db.get_dim_level() as i32);
         self.window().set_pure_dark(self.db.get_pure_dark());
-        let status = self.output_status_text(self.db.get_output_rate());
-        self.window().set_output_status(status.into());
         self.window().set_output_rate(self.db.get_output_rate() as i32);
         self.apply_background(saved.as_deref());
 
@@ -870,9 +896,10 @@ impl App {
         self.window().on_choose_background(move || {
             let app = app.clone();
             slint::spawn_local(async move {
+                let texts = i18n::texts(app.lang());
                 let dialog = rfd::AsyncFileDialog::new()
-                    .set_title("Choose background image")
-                    .add_filter("Images", &["jpg", "jpeg", "png", "webp", "bmp"]);
+                    .set_title(texts.choose_image_title.as_str())
+                    .add_filter(texts.images_filter.as_str(), &["jpg", "jpeg", "png", "webp", "bmp"]);
                 let Some(file) = dialog.pick_file().await else {
                     return;
                 };
@@ -917,7 +944,7 @@ impl App {
             if [48000, 88200, 96000, 176400, 192000, 352800, 384000].contains(&rate) {
                 let _ = app.db.put_output_rate(rate as u32);
                 app.window().set_output_rate(rate);
-                let status = app.output_status_text(rate as u32);
+                let status = app.output_status_text(app.lang(), rate as u32);
                 app.window().set_output_status(status.into());
             }
         });

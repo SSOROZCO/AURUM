@@ -287,6 +287,17 @@ impl TrackDatabase {
         Ok(())
     }
 
+    /// Idioma de la interfaz. Sin clave: 0, English (London).
+    pub fn get_language(&self) -> u8 {
+        self.state.get(b"language").ok().flatten()
+            .and_then(|v| v.first().copied()).unwrap_or(0)
+    }
+
+    pub fn put_language(&self, lang: u8) -> Result<()> {
+        self.state.insert(b"language", vec![lang])?;
+        self.persist()
+    }
+
     pub fn get_pure_dark(&self) -> bool {
         self.state.get(b"pure").ok().flatten()
             .and_then(|v| v.first().copied()).unwrap_or(0) == 1

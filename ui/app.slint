@@ -8,11 +8,12 @@ import { EqBars } from "controls.slint";
 import { TrackEntry, TrackListView } from "track_list.slint";
 import { NowPlaying, PlayState, TrackListState, LibraryState, AlbumItem, AlbumRow, RootItem } from "globals.slint";
 import { LibraryView, LibraryPanel } from "library.slint";
+import { I18n, Texts } from "i18n.slint";
 import "./fonts/Geist-Regular.ttf";
 import "./fonts/Geist-Bold.ttf";
 import "./fonts/GeistMono-Regular.ttf";
 
-export { TrackEntry, NowPlaying, PlayState, TrackListState, LibraryState, AlbumItem, AlbumRow, RootItem }
+export { TrackEntry, NowPlaying, PlayState, TrackListState, LibraryState, AlbumItem, AlbumRow, RootItem, I18n, Texts }
 
 export component AppWindow inherits Window {
     icon: @image-url("icons/icon.svg");

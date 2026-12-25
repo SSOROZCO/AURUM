@@ -1,0 +1,29 @@
+// Textos de la interfaz. Se cargan desde src/i18n.rs.
+export struct Texts {
+    settings-title: string,
+    background-heading: string,
+    builtin-background: string,
+    background-hint: string,
+    choose-image: string,
+    reset: string,
+    choose-image-title: string,
+    images-filter: string,
+    off: string,
+    on: string,
+    dim: string,
+    soft: string,
+    balanced: string,
+    deep: string,
+    output-heading: string,
+    rate-hint: string,
+    shortcuts-heading: string,
+    shortcuts-left: string,
+    shortcuts-right: string,
+}
+
+export global I18n {
+    in property <Texts> t;
+    // 0 = English (London), 1 = Castellano (Río de la Plata).
+    in property <int> lang;
+    callback set-language(int);
+}
