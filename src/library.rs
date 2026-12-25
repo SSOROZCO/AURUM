@@ -2,6 +2,7 @@
 use crate::db::{TrackDatabase, TrackMeta};
 use crate::{AlbumItem, AlbumRow, AppWindow, LibraryState};
 use image::DynamicImage;
+use rayon::prelude::*;
 use slint::{ComponentHandle, ModelRc, Rgb8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
@@ -166,24 +167,34 @@ impl LibraryController {
         self.rebuild();
     }
 
+    /// Carpeta del álbum, o None si el id no existe.
+    pub fn album_folder(&self, id: i32) -> Option<PathBuf> {
+        let index = usize::try_from(id).ok()?;
+        self.albums.borrow().get(index).map(|a| a.folder.clone())
+    }
+
     fn rebuild(&self) {
         let cols = self.cols.get();
         let filter = self.filter.borrow();
         let albums = self.albums.borrow();
         let covers = self.covers.borrow();
-        let found: Vec<(&Album, &slint::Image)> = albums
+        // El índice se toma antes de filtrar: es el id del álbum.
+        let found: Vec<(usize, &Album, &slint::Image)> = albums
             .iter()
             .zip(covers.iter())
-            .filter(|(a, _)| a.search.contains(filter.as_str()))
+            .enumerate()
+            .filter(|(_, (a, _))| a.search.contains(filter.as_str()))
+            .map(|(id, (a, cover))| (id, a, cover))
             .collect();
 
         let mut rows = Vec::new();
-        for group in found.chunk_by(|a, b| a.0.letter == b.0.letter) {
-            rows.push(row(0, group[0].0.letter.to_string(), Vec::new()));
+        for group in found.chunk_by(|a, b| a.1.letter == b.1.letter) {
+            rows.push(row(0, group[0].1.letter.to_string(), Vec::new()));
             for chunk in group.chunks(cols) {
                 let items = chunk
                     .iter()
-                    .map(|&(a, cover)| AlbumItem {
+                    .map(|&(id, a, cover)| AlbumItem {
+                        id: id as i32,
                         name: a.name.as_str().into(),
                         format: a.format.as_str().into(),
                         cover: cover.clone(),
@@ -216,11 +227,12 @@ fn load(db: &TrackDatabase) -> anyhow::Result<Library> {
         .map(|m| m.len())
         .sum();
     let mut albums = group(&metas);
-    for a in &mut albums {
+    // En paralelo; cada álbum escribe solo su tapa y el orden no cambia.
+    albums.par_iter_mut().for_each(|a| {
         // Una tapa rota deja ese álbum sin imagen y la carga sigue.
         let cover = catch_unwind(AssertUnwindSafe(|| load_cover(db, &a.folder, &a.track)));
         a.cover = cover.unwrap_or(None);
-    }
+    });
     Ok(Library { albums, tracks: metas.len(), bytes })
 }
 

@@ -93,6 +93,10 @@ export component LibraryView inherits Rectangle {
                     font-family: "Geist Mono";
                     font-size: 10px;
                 }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { LibraryState.album-clicked(album.id); }
+                }
             }
         }
     }

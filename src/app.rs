@@ -5,7 +5,7 @@ use crate::mpris::{MprisControls, MprisTrackInfo};
 use crate::state::{RepeatMode, WaveformResult, POLL_INTERVAL_MS, SAVE_INTERVAL_TICKS};
 use crate::track_list::TrackListController;
 use crate::utils::{format_duration_secs, meta_to_track_entry, tech_labels};
-use crate::{waveform, AppWindow, NowPlaying, PlayState, TrackListState, TrackEntry};
+use crate::{waveform, AppWindow, LibraryState, NowPlaying, PlayState, TrackListState, TrackEntry};
 use anyhow::Result;
 use slint::{ComponentHandle, SharedString};
 use souvlaki::{MediaPlayback, MediaPosition};
@@ -638,6 +638,7 @@ impl App {
 
     pub fn register_all(self: &Rc<Self>) {
         self.register_load_folder();
+        self.register_album_clicked();
         self.register_open_url();
         self.register_background();
         self.register_track_selected();
@@ -667,19 +668,45 @@ impl App {
                     return;
                 };
 
-                let folder = folder.path().to_path_buf();
-                let same_folder = folder == *app.last_folder.borrow();
-                *app.last_folder.borrow_mut() = folder.clone();
-
-                if !same_folder {
-                    app.clear_for_new_folder();
-                }
-
-                app.save_state();
-                app.scan_folder(folder);
+                app.open_folder(folder.path().to_path_buf());
             })
             .unwrap();
         });
+    }
+
+    /// Camino común de Open Folder y del clic en un álbum.
+    fn open_folder(self: &Rc<Self>, folder: PathBuf) {
+        let same_folder = folder == *self.last_folder.borrow();
+        *self.last_folder.borrow_mut() = folder.clone();
+
+        if !same_folder {
+            self.clear_for_new_folder();
+        }
+
+        self.save_state();
+        self.scan_folder(folder);
+    }
+
+    fn register_album_clicked(self: &Rc<Self>) {
+        let app = self.clone();
+        self.window()
+            .global::<LibraryState>()
+            .on_album_clicked(move |id| {
+                let Some(folder) = app.library.album_folder(id) else {
+                    return;
+                };
+                // Sin carpeta (disco sin montar) no se corta lo que suena.
+                if !folder.is_dir() {
+                    eprintln!("AURUM biblioteca: no existe {}", folder.display());
+                    return;
+                }
+                let window = app.window();
+                // toggle-library vuelve a la vista actual y limpia el buscador.
+                if window.get_show_library() {
+                    window.invoke_toggle_library();
+                }
+                app.open_folder(folder);
+            });
     }
 
     fn register_open_url(self: &Rc<Self>) {

@@ -39,10 +39,10 @@ export component AppWindow inherits Window {
     in property <string> app-version;
     property <bool> show-settings: false;
     callback scroll-to-track(int);
-    property <bool> show-library: false;
+    in-out property <bool> show-library: false;
 
     // Alterna vista actual / Biblioteca y limpia el buscador.
-    function toggle-library() {
+    public function toggle-library() {
         root.show-library = !root.show-library;
         top-bar.clear-search();
         TrackListState.filter-text = "";

@@ -9,6 +9,8 @@ export struct TrackEntry {
 }
 
 export struct AlbumItem {
+    // Índice del álbum en el controlador.
+    id: int,
     name: string,
     format: string,
     cover: image,
@@ -31,6 +33,7 @@ export global LibraryState {
     callback filter-changed(string);
     // Ancho lógico de la vista, en px.
     callback resized(float);
+    callback album-clicked(int);
 }
 
 export global NowPlaying {
