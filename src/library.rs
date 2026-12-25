@@ -8,6 +8,7 @@ use slint::{ComponentHandle, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::os::unix::fs::MetadataExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -229,8 +230,8 @@ impl LibraryController {
             if !this.roots.borrow().contains(&root) {
                 return;
             }
-            let summary = scan_root(this.db.clone(), root.clone()).await;
-            let notes = verdict(&root_name(&root), &summary).filter(|_| summary.failed);
+            let (summary, note) = check_root(this.db.clone(), &root).await;
+            let notes = note.filter(|_| summary.failed);
             this.finish_scan(notes.into_iter().collect(), summary.skipped);
         });
         if let Err(e) = task {
@@ -282,9 +283,9 @@ impl LibraryController {
             let (mut notes, mut skipped) = (Vec::new(), 0);
             for root in roots {
                 let name = root_name(&root);
-                let summary = scan_root(this.db.clone(), root.clone()).await;
+                let (summary, note) = check_root(this.db.clone(), &root).await;
                 skipped += summary.skipped;
-                if let Some(note) = verdict(&name, &summary) {
+                if let Some(note) = note {
                     notes.push(note);
                 } else if let Err(e) = clean_ghosts(this.db.clone(), root).await {
                     eprintln!("AURUM biblioteca: no se pudo limpiar {name}: {e}");
@@ -323,6 +324,7 @@ impl LibraryController {
             return None;
         }
         state.set_notice(SharedString::default());
+        forget_dev(&self.db, &root);
         self.roots.replace(roots);
         self.publish_roots();
         self.reload();
@@ -430,9 +432,20 @@ fn root_name(root: &Path) -> String {
     root.file_name().unwrap_or(root.as_os_str()).to_string_lossy().into_owned()
 }
 
-/// Motivo para no borrar nada de una raíz, si lo hay.
-fn verdict(name: &str, summary: &ScanSummary) -> Option<String> {
-    if summary.failed {
+/// Motivo para no borrar nada de una raíz, si lo hay. El dev solo no dice
+/// nada: cuenta únicamente cuando además no se encontró música.
+fn verdict(
+    name: &str,
+    summary: &ScanSummary,
+    saved: Option<u64>,
+    current: Option<u64>,
+) -> Option<String> {
+    let moved = matches!((saved, current), (Some(a), Some(b)) if a != b);
+    if moved && (summary.failed || summary.found == 0) {
+        Some(format!(
+            "Parece que el disco de {name} no está conectado. Se conserva como estaba."
+        ))
+    } else if summary.failed {
         Some(format!("No se pudo leer {name}, se conserva como estaba."))
     } else if summary.found == 0 {
         Some(format!("No se encontró música en {name}, se conserva como estaba."))
@@ -485,6 +498,44 @@ async fn scan_root(db: Arc<TrackDatabase>, folder: PathBuf) -> ScanSummary {
         }
     }
     ScanSummary { failed: true, ..Default::default() }
+}
+
+fn saved_dev(db: &TrackDatabase, root: &Path) -> Option<u64> {
+    let devs = db.get_root_devs().unwrap_or_else(|e| {
+        eprintln!("AURUM biblioteca: no se pudieron leer los dispositivos: {e}");
+        Vec::new()
+    });
+    devs.into_iter().find(|(r, _)| r == root).map(|(_, dev)| dev)
+}
+
+/// Reemplaza el dev guardado de una raíz; con None lo olvida.
+fn store_dev(db: &TrackDatabase, root: &Path, dev: Option<u64>) {
+    let result = db.get_root_devs().and_then(|mut devs| {
+        devs.retain(|(r, _)| r != root);
+        devs.extend(dev.map(|d| (root.to_path_buf(), d)));
+        db.put_root_devs(&devs)
+    });
+    if let Err(e) = result {
+        eprintln!("AURUM biblioteca: no se pudo guardar el dispositivo: {e}");
+    }
+}
+
+fn forget_dev(db: &TrackDatabase, root: &Path) {
+    store_dev(db, root, None);
+}
+
+/// Escanea una raíz y decide el aviso. El dev se aprende o actualiza solo si
+/// se encontró música.
+async fn check_root(db: Arc<TrackDatabase>, root: &Path) -> (ScanSummary, Option<String>) {
+    let saved = saved_dev(&db, root);
+    // Se lee antes de escanear: es el del montaje que se va a recorrer.
+    let current = std::fs::metadata(root).ok().map(|m| m.dev());
+    let summary = scan_root(db.clone(), root.to_path_buf()).await;
+    let note = verdict(&root_name(root), &summary, saved, current);
+    if note.is_none() && current.is_some() && current != saved {
+        store_dev(&db, root, current);
+    }
+    (summary, note)
 }
 
 /// Comprueba los archivos en un hilo aparte para no frenar la interfaz.
@@ -861,9 +912,27 @@ mod tests {
     #[test]
     fn no_borra_sin_lectura_o_sin_musica() {
         let failed = ScanSummary { failed: true, ..Default::default() };
-        assert!(verdict("x", &failed).is_some());
-        assert!(verdict("x", &ScanSummary::default()).is_some());
-        assert!(verdict("x", &ScanSummary { found: 1, ..Default::default() }).is_none());
+        assert!(verdict("x", &failed, None, None).is_some());
+        assert!(verdict("x", &ScanSummary::default(), None, None).is_some());
+        let music = ScanSummary { found: 1, ..Default::default() };
+        assert!(verdict("x", &music, None, None).is_none());
+    }
+
+    #[test]
+    fn disco_desconectado_solo_con_dev_distinto_y_sin_musica() {
+        let failed = ScanSummary { failed: true, ..Default::default() };
+        let empty = ScanSummary::default();
+        let music = ScanSummary { found: 1, ..Default::default() };
+        let says_disk = |s: &ScanSummary, saved, current| {
+            verdict("x", s, saved, current).is_some_and(|n| n.starts_with("Parece que el disco"))
+        };
+        assert!(says_disk(&empty, Some(1), Some(2)));
+        assert!(says_disk(&failed, Some(1), Some(2)));
+        assert!(!says_disk(&empty, Some(1), Some(1)));
+        // Raíz vieja sin dev, o carpeta que ya no está: aviso de siempre.
+        assert!(!says_disk(&empty, None, Some(2)));
+        assert!(!says_disk(&failed, Some(1), None));
+        assert!(verdict("x", &music, Some(1), Some(2)).is_none());
     }
 
     #[test]

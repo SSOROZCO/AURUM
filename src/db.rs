@@ -186,6 +186,21 @@ impl TrackDatabase {
         Ok(())
     }
 
+    /// Dispositivo donde estaba cada raíz. Va en una clave aparte para no
+    /// cambiar el formato de `library_roots`: una raíz sin par es None.
+    pub fn get_root_devs(&self) -> Result<Vec<(PathBuf, u64)>> {
+        let Some(value) = self.state.get(b"library_root_devs")? else { return Ok(Vec::new()) };
+        let (devs, _) =
+            bincode::serde::decode_from_slice::<Vec<(PathBuf, u64)>, _>(&value, BINCODE_CONFIG)?;
+        Ok(devs)
+    }
+
+    pub fn put_root_devs(&self, devs: &[(PathBuf, u64)]) -> Result<()> {
+        let bytes = bincode::serde::encode_to_vec(devs, BINCODE_CONFIG)?;
+        self.state.insert(b"library_root_devs", bytes)?;
+        self.persist()
+    }
+
     pub fn has_tracks(&self) -> bool {
         self.tracks.iter().next().is_some()
     }
