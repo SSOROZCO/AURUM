@@ -50,6 +50,8 @@ pub fn start_scan(
 
         new_paths.par_iter().for_each(|path| {
             if let Ok(Some(meta)) = db.get_track_meta(path) {
+                // Indexado antes de guardar el año: se completa al reescanear.
+                store_year(&db, path);
                 let _ = tx.try_send(ScanMsg::Track(meta_to_track_entry(&meta)));
                 return;
             }
@@ -60,6 +62,8 @@ pub fn start_scan(
                     if let Err(e) = db.put_meta(&meta) {
                         eprintln!("Failed to cache track meta: {e}");
                     }
+                    // Antes de enviar el tema, para que ya se pueda mostrar.
+                    store_year(&db, path);
                     if let Some(bytes) = cover_art {
                         if let Err(e) = db.put_cover(path, &bytes) {
                             eprintln!("Failed to cache cover art: {e}");
@@ -76,4 +80,20 @@ pub fn start_scan(
         let summary = ScanSummary { found, skipped, failed: false };
         let _ = tx.try_send(ScanMsg::Done(summary));
     });
+}
+
+/// Lee y guarda el año una sola vez por archivo, también si no tiene.
+fn store_year(db: &TrackDatabase, path: &std::path::Path) {
+    if !matches!(db.get_year(path), Ok(None)) {
+        return;
+    }
+    match crate::audio::read_year(path) {
+        Ok(year) => {
+            if let Err(e) = db.put_year(path, year.unwrap_or(0)) {
+                eprintln!("Failed to cache track year: {e}");
+            }
+        }
+        // Sin anotar: se reintenta en el próximo escaneo.
+        Err(e) => eprintln!("Failed to read year for {}: {e}", path.display()),
+    }
 }

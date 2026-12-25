@@ -161,6 +161,201 @@ fn open_probe(path: &Path) -> Result<symphonia::core::probe::ProbeResult> {
         .context("Failed to probe audio format")
 }
 
+/// Año de cuatro cifras al comienzo de una fecha ("1984", "1984-05-01").
+fn parse_year(value: &str) -> Option<u16> {
+    let start: String = value.trim_start().chars().take(4).collect();
+    if start.len() != 4 || !start.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    // 1860: las primeras grabaciones de sonido.
+    start.parse().ok().filter(|y| (1860..=2100).contains(y))
+}
+
+/// Candidatos por prioridad: 0 fecha original, 1 publicación, 2 fecha.
+/// Gana el primero que tenga un año razonable.
+fn pick_year(found: &mut [(u8, String)]) -> Option<u16> {
+    // Orden estable: a igual prioridad queda el que se leyó antes.
+    found.sort_by_key(|(rank, _)| *rank);
+    found.iter().find_map(|(_, value)| parse_year(value))
+}
+
+fn collect_dates(rev: &MetadataRevision, found: &mut Vec<(u8, String)>) {
+    for tag in rev.tags() {
+        let rank = match tag.std_key {
+            Some(StandardTagKey::OriginalDate) => 0,
+            Some(StandardTagKey::ReleaseDate) => 1,
+            Some(StandardTagKey::Date) => 2,
+            _ => continue,
+        };
+        found.push((rank, tag.value.to_string()));
+    }
+}
+
+/// Año del álbum según las etiquetas. No decodifica audio. Ok(None) es "no
+/// tiene año"; Err, que no se pudo leer y conviene volver a intentar.
+pub fn read_year(path: &Path) -> Result<Option<u16>> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if ext == "dsf" || ext == "dff" {
+        return read_dsd_year(path);
+    }
+    let mut probed = open_probe(path)?;
+    let mut found = Vec::new();
+    if let Some(md) = probed.metadata.get() {
+        if let Some(rev) = md.current() {
+            collect_dates(rev, &mut found);
+        }
+    }
+    if let Some(rev) = probed.format.metadata().current() {
+        collect_dates(rev, &mut found);
+    }
+    Ok(pick_year(&mut found))
+}
+
+// Un ID3 con tapas grandes rara vez pasa de unos pocos MB.
+const ID3_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// DSD: solo se busca el año dentro del bloque ID3. Symphonia no abre DSF/DFF.
+fn read_dsd_year(path: &Path) -> Result<Option<u16>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut head = [0u8; 28];
+    file.read_exact(&mut head)?;
+
+    let offset = if &head[0..4] == b"DSD " {
+        // DSF: la posición del ID3 está en el encabezado; 0 si no tiene.
+        let pointer = u64::from_le_bytes(head[20..28].try_into()?);
+        (pointer >= 28 && pointer < len).then_some(pointer)
+    } else if &head[0..4] == b"FRM8" {
+        // DFF: se recorren los bloques hasta el que se llama "ID3 ".
+        let mut pos = 16u64;
+        let mut found = None;
+        while pos.saturating_add(12) <= len {
+            let mut chunk = [0u8; 12];
+            file.seek(SeekFrom::Start(pos))?;
+            file.read_exact(&mut chunk)?;
+            if &chunk[0..4] == b"ID3 " {
+                found = Some(pos + 12);
+                break;
+            }
+            let size = u64::from_be_bytes(chunk[4..12].try_into()?);
+            // Los bloques se alinean a número par.
+            pos = pos.saturating_add(12).saturating_add(size).saturating_add(size % 2);
+        }
+        found
+    } else {
+        None
+    };
+    let Some(offset) = offset else { return Ok(None) };
+
+    file.seek(SeekFrom::Start(offset))?;
+    let mut tag = Vec::new();
+    let mut header = [0u8; 10];
+    if file.read_exact(&mut header).is_err() || &header[0..3] != b"ID3" {
+        return Ok(None);
+    }
+    let size = synchsafe(&header[6..10]).min(ID3_MAX_BYTES);
+    file.take(size as u64).read_to_end(&mut tag)?;
+    Ok(id3_year(header[3], header[5], &tag))
+}
+
+/// Entero de ID3v2 con 7 bits útiles por byte.
+fn synchsafe(bytes: &[u8]) -> usize {
+    bytes.iter().fold(0, |n, &b| (n << 7) | (b & 0x7f) as usize)
+}
+
+fn plain(bytes: &[u8]) -> usize {
+    bytes.iter().fold(0, |n, &b| (n << 8) | b as usize)
+}
+
+/// Deshace la "unsynchronisation" de ID3v2: FF 00 vuelve a ser FF.
+fn resync(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    for &b in data {
+        if !(b == 0 && out.last() == Some(&0xff)) {
+            out.push(b);
+        }
+    }
+    out
+}
+
+/// Recorre los cuadros de un ID3v2.2, 2.3 o 2.4 y elige el año.
+fn id3_year(version: u8, flags: u8, tag: &[u8]) -> Option<u16> {
+    if !(2..=4).contains(&version) {
+        return None;
+    }
+    let unsync = flags & 0x80 != 0;
+    // Hasta 2.3 afecta al bloque entero; en 2.4, a cada cuadro.
+    let whole = if unsync && version < 4 { resync(tag) } else { tag.to_vec() };
+    let mut data = whole.as_slice();
+    // Encabezado extendido: se saltea.
+    if version > 2 && flags & 0x40 != 0 {
+        let size = data.get(..4)?;
+        let skip = if version == 4 { synchsafe(size) } else { plain(size) + 4 };
+        data = data.get(skip..)?;
+    }
+
+    let (id_len, header_len) = if version == 2 { (3, 6) } else { (4, 10) };
+    let mut found = Vec::new();
+    while data.len() >= header_len && data[0] != 0 {
+        let id = &data[..id_len];
+        let size = match version {
+            2 => plain(&data[3..6]),
+            3 => plain(&data[4..8]),
+            _ => synchsafe(&data[4..8]),
+        };
+        let format_flags = if version == 2 { 0 } else { data[9] };
+        let Some(body) = data.get(header_len..header_len.saturating_add(size)) else { break };
+        data = &data[header_len + size..];
+
+        let rank = match id {
+            b"TDOR" | b"TORY" | b"TOR" => 0,
+            b"TDRL" => 1,
+            b"TDRC" | b"TYER" | b"TYE" => 2,
+            _ => continue,
+        };
+        let mut body = body.to_vec();
+        if version == 4 {
+            if unsync || format_flags & 0x02 != 0 {
+                body = resync(&body);
+            }
+            // Indicador de longitud antes del texto.
+            if format_flags & 0x01 != 0 {
+                body = body.get(4..).unwrap_or_default().to_vec();
+            }
+        }
+        if let Some(text) = id3_text(&body) {
+            found.push((rank, text));
+        }
+    }
+    pick_year(&mut found)
+}
+
+/// Texto de un cuadro: un byte de codificación y el contenido.
+fn id3_text(body: &[u8]) -> Option<String> {
+    let (&encoding, text) = body.split_first()?;
+    let utf16 = |bytes: &[u8], little: bool| {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| {
+                let pair = [c[0], c[1]];
+                if little { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    Some(match encoding {
+        1 => match text.get(..2)? {
+            [0xff, 0xfe] => utf16(&text[2..], true),
+            [0xfe, 0xff] => utf16(&text[2..], false),
+            _ => return None,
+        },
+        2 => utf16(text, false),
+        // Latin-1 o UTF-8: para leer cifras da igual.
+        _ => String::from_utf8_lossy(text).into_owned(),
+    })
+}
+
 /// Read tags, cover art (downscaled to a thumbnail) and duration from a file's
 /// container metadata without decoding the audio. This is the cheap step run
 /// during a folder scan; the expensive waveform peaks are computed on demand
@@ -503,5 +698,59 @@ mod tests_recorrido {
             assert_eq!(found.unwrap(), (vec![root.join("a.flac")], 1));
         }
         assert!(collect_audio_files(&root).is_err());
+    }
+}
+
+#[cfg(test)]
+mod tests_anio {
+    use super::*;
+
+    /// Un cuadro de texto ID3v2.3 en Latin-1.
+    fn frame(id: &[u8; 4], text: &str) -> Vec<u8> {
+        let mut out = id.to_vec();
+        out.extend((text.len() as u32 + 1).to_be_bytes());
+        out.extend([0, 0, 0]);
+        out.extend(text.as_bytes());
+        out
+    }
+
+    #[test]
+    fn primeras_cuatro_cifras() {
+        assert_eq!(parse_year("1984"), Some(1984));
+        assert_eq!(parse_year("1984-05-01"), Some(1984));
+        assert_eq!(parse_year("0000"), None);
+        assert_eq!(parse_year("84"), None);
+        assert_eq!(parse_year("01/05/1984"), None);
+    }
+
+    #[test]
+    fn prioridad_en_id3() {
+        let mut tag = frame(b"TYER", "2009");
+        tag.extend(frame(b"TORY", "1984"));
+        assert_eq!(id3_year(3, 0, &tag), Some(1984));
+        // Una fecha original inservible no tapa a la siguiente.
+        let mut tag = frame(b"TORY", "0000");
+        tag.extend(frame(b"TYER", "2009"));
+        assert_eq!(id3_year(3, 0, &tag), Some(2009));
+        // Un cuadro cortado no rompe nada.
+        assert_eq!(id3_year(3, 0, &tag[..12]), None);
+    }
+
+    #[test]
+    fn anio_en_dsf() {
+        let tag = frame(b"TYER", "1984");
+        // Encabezado DSF mínimo: el puntero al ID3 apunta justo después.
+        let mut dsf = b"DSD ".to_vec();
+        dsf.extend(28u64.to_le_bytes());
+        dsf.extend(0u64.to_le_bytes());
+        dsf.extend(28u64.to_le_bytes());
+        dsf.extend(b"ID3\x03\x00\x00");
+        dsf.extend([0, 0, 0, tag.len() as u8]);
+        dsf.extend(tag);
+        let path = std::env::temp_dir().join(format!("aurum-anio-{}.dsf", std::process::id()));
+        std::fs::write(&path, dsf).unwrap();
+        let year = read_year(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(year.unwrap(), Some(1984));
     }
 }

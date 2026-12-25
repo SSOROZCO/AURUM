@@ -230,6 +230,7 @@ impl App {
             np.set_format_text(SharedString::from(format));
             np.set_sample_rate_text(SharedString::from(rate));
             np.set_channels_text(SharedString::from(channels));
+            np.set_year_text(self.year_text(path_str));
             // DSD termina acá. Al próximo tema (FLAC/MP3), dsd_active vuelve a false y se usa camino original.
             return true;
         }
@@ -280,8 +281,17 @@ impl App {
         np.set_format_text(SharedString::from(format));
         np.set_sample_rate_text(SharedString::from(rate));
         np.set_channels_text(SharedString::from(channels));
+        np.set_year_text(self.year_text(path_str));
 
         true
+    }
+
+    /// Año para el badge; vacío si no hay.
+    fn year_text(&self, path: &str) -> SharedString {
+        match self.db.get_year(path) {
+            Ok(Some(year)) if year > 0 => year.to_string().into(),
+            _ => SharedString::default(),
+        }
     }
 
     /// Compute (or load) this track's waveform on a worker thread, then render
@@ -496,6 +506,7 @@ impl App {
         np.set_format_text(SharedString::default());
         np.set_sample_rate_text(SharedString::default());
         np.set_channels_text(SharedString::default());
+        np.set_year_text(SharedString::default());
         np.set_waveform_image(slint::Image::default());
         np.set_cover_art(slint::Image::default());
         np.set_progress(0.0);

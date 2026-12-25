@@ -61,6 +61,9 @@ pub struct TrackDatabase {
     peaks: fjall::Keyspace,
     covers: fjall::Keyspace,
     thumbs: fjall::Keyspace,
+    // Año del álbum por ruta; 0 = revisado y sin año. Va aparte de `tracks`
+    // para no cambiar el formato bincode de TrackMeta.
+    years: fjall::Keyspace,
     state: fjall::Keyspace,
 }
 
@@ -71,8 +74,9 @@ impl TrackDatabase {
         let peaks = db.keyspace("peaks", KeyspaceCreateOptions::default)?;
         let covers = db.keyspace("covers", KeyspaceCreateOptions::default)?;
         let thumbs = db.keyspace("thumbs", KeyspaceCreateOptions::default)?;
+        let years = db.keyspace("years", KeyspaceCreateOptions::default)?;
         let state = db.keyspace("state", KeyspaceCreateOptions::default)?;
-        Ok(Self { db, tracks, peaks, covers, thumbs, state })
+        Ok(Self { db, tracks, peaks, covers, thumbs, years, state })
     }
 
     /// Flush all pending writes to disk.
@@ -84,7 +88,7 @@ impl TrackDatabase {
     /// Flush memtables to segments and compact, so the write-ahead journals do
     /// not linger on disk between runs. Called on a clean exit.
     pub fn flush_and_compact(&self) -> Result<()> {
-        for ks in [&self.tracks, &self.peaks, &self.covers, &self.thumbs, &self.state] {
+        for ks in [&self.tracks, &self.peaks, &self.covers, &self.thumbs, &self.years, &self.state] {
             ks.rotate_memtable_and_wait()?;
             ks.major_compact()?;
         }
@@ -141,6 +145,20 @@ impl TrackDatabase {
         Ok(None)
     }
 
+    /// Guarda el resultado de buscar el año; 0 si el archivo no lo tiene.
+    pub fn put_year<P: AsRef<Path>>(&self, path: P, year: u16) -> Result<()> {
+        let key = path.as_ref().to_string_lossy().to_string();
+        self.years.insert(key.as_bytes(), year.to_le_bytes().to_vec())?;
+        Ok(())
+    }
+
+    /// None: el archivo todavía no se revisó. Some(0): no tiene año.
+    pub fn get_year<P: AsRef<Path>>(&self, path: P) -> Result<Option<u16>> {
+        let key = path.as_ref().to_string_lossy().to_string();
+        let value = self.years.get(key.as_bytes())?;
+        Ok(value.and_then(|v| v.get(..2).map(|b| u16::from_le_bytes([b[0], b[1]]))))
+    }
+
     /// Miniatura JPEG de un álbum; la clave es la ruta de la carpeta.
     pub fn put_thumb<P: AsRef<Path>>(&self, folder: P, jpeg: &[u8]) -> Result<()> {
         let key = folder.as_ref().to_string_lossy().to_string();
@@ -176,6 +194,7 @@ impl TrackDatabase {
             self.tracks.remove(key.as_bytes())?;
             self.peaks.remove(key.as_bytes())?;
             self.covers.remove(key.as_bytes())?;
+            self.years.remove(key.as_bytes())?;
         }
         Ok(())
     }
