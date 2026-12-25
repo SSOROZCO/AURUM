@@ -95,12 +95,22 @@ fn extract_metadata(
 pub fn collect_audio_files(folder: &Path) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
 
+    // Solo falla si no se puede abrir `folder`; lo de adentro se salta.
     for entry in std::fs::read_dir(folder)? {
-        let entry = entry?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                eprintln!("AURUM: entrada ilegible en {}: {e}", folder.display());
+                continue;
+            }
+        };
         let path = entry.path();
 
         if path.is_dir() {
-            paths.extend(collect_audio_files(&path)?);
+            match collect_audio_files(&path) {
+                Ok(found) => paths.extend(found),
+                Err(e) => eprintln!("AURUM: se salta la carpeta {}: {e}", path.display()),
+            }
         }
 
         // macOS: ignorar AppleDouble (._*.flac) y .DS_Store, no son audio real
@@ -459,4 +469,31 @@ pub fn compute_peaks(path: &Path) -> Result<(TrackPeaks, f64)> {
     let total_duration_secs = total_mono_frames as f64 / sample_rate as f64;
 
     Ok((TrackPeaks { peaks, peaks_max }, total_duration_secs))
+}
+
+#[cfg(test)]
+mod tests_recorrido {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn salta_subcarpetas_ilegibles() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("aurum-recorrido-{}", std::process::id()));
+        let locked = root.join("cerrada");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(root.join("a.flac"), b"").unwrap();
+        std::fs::write(locked.join("b.flac"), b"").unwrap();
+        let mode = |m| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        // Como root los permisos no se aplican y no hay nada que probar.
+        let blocked = std::fs::read_dir(&locked).is_err();
+        let found = collect_audio_files(&root);
+        mode(0o755);
+        std::fs::remove_dir_all(&root).unwrap();
+        if blocked {
+            assert_eq!(found.unwrap(), [root.join("a.flac")]);
+        }
+        assert!(collect_audio_files(&root).is_err());
+    }
 }

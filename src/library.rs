@@ -1,12 +1,13 @@
 //! Vista Biblioteca: una carpeta de la base es un álbum.
 use crate::db::{TrackDatabase, TrackMeta};
-use crate::{AlbumItem, AlbumRow, AppWindow, LibraryState};
+use crate::scan::{start_scan, ScanMsg};
+use crate::{AlbumItem, AlbumRow, AppWindow, LibraryState, RootItem};
 use image::DynamicImage;
 use rayon::prelude::*;
-use slint::{ComponentHandle, ModelRc, Rgb8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -47,6 +48,9 @@ pub struct LibraryController {
     covers: RefCell<Vec<slint::Image>>,
     // Una carga a la vez: evita generar dos veces las mismas miniaturas.
     load_lock: Arc<Mutex<()>>,
+    roots: RefCell<Vec<PathBuf>>,
+    // El escaneo de una raíz terminó y falta aplicar la recarga.
+    scan_finished: Cell<bool>,
     loaded: Cell<bool>,
     generation: Cell<u64>,
     filter: RefCell<String>,
@@ -63,12 +67,19 @@ impl LibraryController {
         state.set_rows(ModelRc::from(rows.clone()));
         state.set_stats(Default::default());
 
+        let db_roots = db.get_library_roots().unwrap_or_else(|e| {
+            eprintln!("AURUM biblioteca: no se pudieron leer las raíces: {e}");
+            Vec::new()
+        });
+
         let this = Rc::new(Self {
             window: window.as_weak(),
             db,
             albums: RefCell::default(),
             covers: RefCell::default(),
             load_lock: Arc::default(),
+            roots: RefCell::new(db_roots),
+            scan_finished: Cell::new(false),
             loaded: Cell::new(false),
             generation: Cell::new(0),
             filter: RefCell::default(),
@@ -77,6 +88,7 @@ impl LibraryController {
             search_timer: Timer::default(),
             resize_timer: Timer::default(),
         });
+        this.publish_roots();
         this.reload();
 
         let c = this.clone();
@@ -133,6 +145,11 @@ impl LibraryController {
             if generation != this.generation.get() {
                 return;
             }
+            if this.scan_finished.replace(false) {
+                if let Some(w) = this.window.upgrade() {
+                    w.global::<LibraryState>().set_scanning(false);
+                }
+            }
             match result {
                 Ok(library) => {
                     this.apply(library);
@@ -165,6 +182,79 @@ impl LibraryController {
         self.albums.replace(albums);
         self.loaded.set(true);
         self.rebuild();
+    }
+
+    /// Sin raíces ni temas: se arranca en la Biblioteca.
+    pub fn is_first_run(&self) -> bool {
+        self.roots.borrow().is_empty() && !self.db.has_tracks()
+    }
+
+    fn publish_roots(&self) {
+        let Some(w) = self.window.upgrade() else { return };
+        let items: Vec<RootItem> = self
+            .roots
+            .borrow()
+            .iter()
+            .map(|root| {
+                // "/" no tiene nombre: se muestra la ruta.
+                let name = root.file_name().unwrap_or(root.as_os_str());
+                RootItem {
+                    name: name.to_string_lossy().as_ref().into(),
+                    path: root.to_string_lossy().as_ref().into(),
+                }
+            })
+            .collect();
+        w.global::<LibraryState>().set_roots(ModelRc::new(VecModel::from(items)));
+    }
+
+    /// Agrega una raíz y la escanea. No toca la carpeta actual ni la cola.
+    pub fn add_root(self: &Rc<Self>, folder: PathBuf) {
+        let Some(w) = self.window.upgrade() else { return };
+        let state = w.global::<LibraryState>();
+        if state.get_scanning() {
+            return;
+        }
+        let known: Vec<PathBuf> = self.roots.borrow().iter().map(|r| resolved(r)).collect();
+        if let Some(found) = overlap(&known, &resolved(&folder)) {
+            state.set_notice(found.message().into());
+            return;
+        }
+        if std::fs::read_dir(&folder).is_err() {
+            state.set_notice("No se puede leer esa carpeta.".into());
+            return;
+        }
+        // La tarea se programa antes de guardar: si falla, no queda una raíz sin escanear.
+        // Sin límite: scan usa try_send y no puede perderse el Done.
+        let (tx, rx) = async_channel::unbounded();
+        let this = self.clone();
+        let task = slint::spawn_local(async move {
+            while let Ok(msg) = rx.recv().await {
+                if matches!(msg, ScanMsg::Done) {
+                    break;
+                }
+            }
+            this.scan_finished.set(true);
+            this.reload();
+        });
+        if let Err(e) = task {
+            eprintln!("AURUM biblioteca: no se pudo seguir el escaneo: {e}");
+            state.set_scanning(false);
+            state.set_notice("No se pudo iniciar el escaneo.".into());
+            return;
+        }
+
+        let mut roots = self.roots.borrow().clone();
+        roots.push(folder.clone());
+        if let Err(e) = self.db.put_library_roots(&roots) {
+            eprintln!("AURUM biblioteca: no se pudo guardar la raíz: {e}");
+            state.set_notice("No se pudo guardar la carpeta.".into());
+            return;
+        }
+        self.roots.replace(roots);
+        self.publish_roots();
+        state.set_notice(SharedString::default());
+        state.set_scanning(true);
+        start_scan(folder, self.db.clone(), HashSet::new(), tx);
     }
 
     /// Carpeta del álbum, o None si el id no existe.
@@ -208,10 +298,49 @@ impl LibraryController {
         if let Some(w) = self.window.upgrade() {
             let s = w.global::<LibraryState>();
             s.set_columns(cols as i32);
+            s.set_has_albums(!albums.is_empty());
             s.set_empty(self.loaded.get() && found.is_empty());
         }
         self.rows.set_vec(rows);
     }
+}
+
+/// Relación de la carpeta elegida con una raíz ya guardada.
+#[derive(Debug, PartialEq)]
+enum Overlap {
+    Same,
+    Inside,
+    Contains,
+}
+
+impl Overlap {
+    fn message(&self) -> &'static str {
+        match self {
+            Overlap::Same => "Esa carpeta ya está en la biblioteca.",
+            Overlap::Inside => "Esa carpeta está dentro de otra ya agregada.",
+            Overlap::Contains => "Esa carpeta contiene a otra ya agregada.",
+        }
+    }
+}
+
+/// Compara por componentes: /Música2 no está dentro de /Música.
+fn overlap(roots: &[PathBuf], candidate: &Path) -> Option<Overlap> {
+    roots.iter().find_map(|root| {
+        if candidate == root {
+            Some(Overlap::Same)
+        } else if candidate.starts_with(root) {
+            Some(Overlap::Inside)
+        } else if root.starts_with(candidate) {
+            Some(Overlap::Contains)
+        } else {
+            None
+        }
+    })
+}
+
+/// Resuelve enlaces simbólicos; si la ruta no está disponible, queda igual.
+fn resolved(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Entero con punto como separador de miles.
@@ -534,6 +663,19 @@ mod tests {
             .collect();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(names, ["Cover.JPG", "back.jpg", "scan.png"]);
+    }
+
+    #[test]
+    fn raices_anidadas_y_duplicadas() {
+        let roots = [PathBuf::from("/m/Rock"), PathBuf::from("/m/Jazz/Vivo")];
+        let check = |p: &str| overlap(&roots, Path::new(p));
+        assert_eq!(check("/m/Rock"), Some(Overlap::Same));
+        assert_eq!(check("/m/Rock/"), Some(Overlap::Same));
+        assert_eq!(check("/m/Rock/Pink Floyd"), Some(Overlap::Inside));
+        assert_eq!(check("/m/Jazz"), Some(Overlap::Contains));
+        assert_eq!(check("/m"), Some(Overlap::Contains));
+        assert_eq!(check("/m/Rock2"), None);
+        assert_eq!(check("/m/Jazz/Estudio"), None);
     }
 
     #[test]

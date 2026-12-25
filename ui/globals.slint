@@ -23,6 +23,11 @@ export struct AlbumRow {
     albums: [AlbumItem],
 }
 
+export struct RootItem {
+    name: string,
+    path: string,
+}
+
 export global LibraryState {
     in property <[AlbumRow]> rows;
     in property <int> columns: 5;
@@ -34,6 +39,13 @@ export global LibraryState {
     // Ancho lógico de la vista, en px.
     callback resized(float);
     callback album-clicked(int);
+    // Raíces vigiladas y su panel.
+    in property <[RootItem]> roots;
+    in property <bool> scanning;
+    in property <bool> has-albums;
+    in-out property <string> notice;
+    in-out property <bool> panel-open;
+    callback add-root();
 }
 
 export global NowPlaying {

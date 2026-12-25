@@ -6,13 +6,13 @@ import { NowPlayingView } from "now_playing.slint";
 import { PlayerBar } from "player_bar.slint";
 import { EqBars } from "controls.slint";
 import { TrackEntry, TrackListView } from "track_list.slint";
-import { NowPlaying, PlayState, TrackListState, LibraryState, AlbumItem, AlbumRow } from "globals.slint";
-import { LibraryView } from "library.slint";
+import { NowPlaying, PlayState, TrackListState, LibraryState, AlbumItem, AlbumRow, RootItem } from "globals.slint";
+import { LibraryView, LibraryPanel } from "library.slint";
 import "./fonts/Geist-Regular.ttf";
 import "./fonts/Geist-Bold.ttf";
 import "./fonts/GeistMono-Regular.ttf";
 
-export { TrackEntry, NowPlaying, PlayState, TrackListState, LibraryState, AlbumItem, AlbumRow }
+export { TrackEntry, NowPlaying, PlayState, TrackListState, LibraryState, AlbumItem, AlbumRow, RootItem }
 
 export component AppWindow inherits Window {
     icon: @image-url("icons/icon.svg");
@@ -48,6 +48,13 @@ export component AppWindow inherits Window {
         TrackListState.filter-text = "";
         TrackListState.filter-changed("");
         LibraryState.filter-changed("");
+        LibraryState.panel-open = false;
+        key-handler.focus();
+    }
+
+    function toggle-panel() {
+        LibraryState.notice = "";
+        LibraryState.panel-open = !LibraryState.panel-open;
         key-handler.focus();
     }
 
@@ -159,7 +166,9 @@ export component AppWindow inherits Window {
                 }
             }
             if root.show-library: Rectangle {
-                LibraryView { }
+                LibraryView {
+                    toggle-panel => { root.toggle-panel(); }
+                }
                 PlayerBar {
                     width: min(700px, parent.width - 48px);
                     x: (parent.width - self.width) / 2;
@@ -169,6 +178,12 @@ export component AppWindow inherits Window {
             }
             }
         }
+    }
+
+    if root.show-library && LibraryState.panel-open: LibraryPanel {
+        width: 100%;
+        height: 100%;
+        close => { root.toggle-panel(); }
     }
 
     if root.show-settings: SettingsPanel {
@@ -218,6 +233,10 @@ export component AppWindow inherits Window {
                     root.show-config = false;
                 }
                 accept
+            // Esc cierra primero el panel de carpetas.
+            } else if (LibraryState.panel-open && event.text == Key.Escape) {
+                root.toggle-panel();
+                accept
             // Biblioteca: Esc limpia la búsqueda; si está vacía, vuelve.
             } else if (root.show-library && event.text == Key.Escape) {
                 if (top-bar.search-text() != "") {
@@ -229,6 +248,7 @@ export component AppWindow inherits Window {
                 accept
             // Ctrl+F or /: focus the search field.
             } else if ((event.modifiers.control && (event.text == "f" || event.text == "F")) || (plain && event.text == "/")) {
+                LibraryState.panel-open = false;
                 top-bar.focus-search();
                 accept
             // Ctrl+O: open a music folder.

@@ -156,6 +156,23 @@ impl TrackDatabase {
         Ok(None)
     }
 
+    /// Raíces de la Biblioteca, en una clave propia del keyspace de estado.
+    pub fn get_library_roots(&self) -> Result<Vec<PathBuf>> {
+        let Some(value) = self.state.get(b"library_roots")? else { return Ok(Vec::new()) };
+        let (roots, _) = bincode::serde::decode_from_slice::<Vec<PathBuf>, _>(&value, BINCODE_CONFIG)?;
+        Ok(roots)
+    }
+
+    pub fn put_library_roots(&self, roots: &[PathBuf]) -> Result<()> {
+        let bytes = bincode::serde::encode_to_vec(roots, BINCODE_CONFIG)?;
+        self.state.insert(b"library_roots", bytes)?;
+        self.persist()
+    }
+
+    pub fn has_tracks(&self) -> bool {
+        self.tracks.iter().next().is_some()
+    }
+
     pub fn list_all_track_metas(&self) -> Result<Vec<TrackMeta>> {
         let mut metas = Vec::new();
         for guard in self.tracks.iter() {

@@ -91,6 +91,8 @@ pub struct App {
     library: Rc<LibraryController>,
     // Hay un escaneo cuyo final todavía no recargó la Biblioteca.
     scan_pending: Cell<bool>,
+    // Evita abrir dos diálogos de raíz a la vez.
+    picking_root: Cell<bool>,
 }
 
 impl App {
@@ -125,6 +127,7 @@ impl App {
             repeat: Cell::new(repeat),
             library,
             scan_pending: Cell::new(false),
+            picking_root: Cell::new(false),
         }))
     }
 
@@ -639,6 +642,7 @@ impl App {
     pub fn register_all(self: &Rc<Self>) {
         self.register_load_folder();
         self.register_album_clicked();
+        self.register_add_root();
         self.register_open_url();
         self.register_background();
         self.register_track_selected();
@@ -656,19 +660,40 @@ impl App {
         self.window().on_load_folder(move || {
             let app = app.clone();
             slint::spawn_local(async move {
-                let mut dialog =
-                    rfd::AsyncFileDialog::new().set_title("Select music folder");
-
-                let lf = app.last_folder.borrow().clone();
-                if !lf.as_os_str().is_empty() && lf.is_dir() {
-                    dialog = dialog.set_directory(&lf);
-                }
-
-                let Some(folder) = dialog.pick_folder().await else {
+                let Some(folder) = app.pick_folder("Select music folder").await else {
                     return;
                 };
 
-                app.open_folder(folder.path().to_path_buf());
+                app.open_folder(folder);
+            })
+            .unwrap();
+        });
+    }
+
+    /// Diálogo de carpeta compartido por Open Folder y las raíces.
+    async fn pick_folder(&self, title: &str) -> Option<PathBuf> {
+        let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
+
+        let lf = self.last_folder.borrow().clone();
+        if !lf.as_os_str().is_empty() && lf.is_dir() {
+            dialog = dialog.set_directory(&lf);
+        }
+
+        dialog.pick_folder().await.map(|f| f.path().to_path_buf())
+    }
+
+    fn register_add_root(self: &Rc<Self>) {
+        let app = self.clone();
+        self.window().global::<LibraryState>().on_add_root(move || {
+            if app.picking_root.replace(true) {
+                return;
+            }
+            let app = app.clone();
+            slint::spawn_local(async move {
+                if let Some(folder) = app.pick_folder("Agregar carpeta a la biblioteca").await {
+                    app.library.add_root(folder);
+                }
+                app.picking_root.set(false);
             })
             .unwrap();
         });

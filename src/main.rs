@@ -75,6 +75,10 @@ fn main() -> Result<()> {
     track_list.register_callbacks();
     let library = library::LibraryController::new(&window, db.clone());
 
+    if library.is_first_run() {
+        window.set_show_library(true);
+    }
+
     // Salida a la frecuencia elegida en ajustes, salvo que PipeWire la
     // cape: ahi se abre a la tasa permitida y remuestrea solo BRUGV.
     // Buffer amplio (~85 ms). Si el dispositivo lo rechaza, sink por defecto.

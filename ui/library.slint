@@ -2,7 +2,106 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { LibraryState } from "globals.slint";
 
+component AddButton inherits Rectangle {
+    in property <bool> large;
+
+    width: self.large ? 240px : 190px;
+    height: self.large ? 48px : 32px;
+    border-radius: self.height / 2;
+    border-width: 1px;
+    border-color: Theme.gold;
+    background: ta.has-hover ? Theme.gold-pressed : Theme.gold-dim-strong;
+    opacity: LibraryState.scanning ? 0.4 : 1.0;
+    accessible-role: button;
+    accessible-label: "Agregar carpeta";
+    accessible-action-default => {
+        if (!LibraryState.scanning) { LibraryState.add-root(); }
+    }
+
+    Text {
+        text: "+ Agregar carpeta";
+        color: Theme.text-primary;
+        font-size: root.large ? 15px : 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: !LibraryState.scanning;
+        mouse-cursor: pointer;
+        clicked => { LibraryState.add-root(); }
+    }
+}
+
+// Capa a ventana completa: un clic fuera del panel lo cierra.
+export component LibraryPanel inherits Rectangle {
+    callback close();
+
+    TouchArea { clicked => { root.close(); } }
+
+    Rectangle {
+        x: 28px;
+        y: Theme.topbar-height + 40px;
+        width: 360px;
+        height: box.preferred-height;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Theme.line-strong;
+        background: Theme.bg-elevated;
+
+        TouchArea { }
+
+        box := VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            Text {
+                text: "Carpetas de la biblioteca";
+                color: Theme.gold;
+                font-size: 14px;
+                font-weight: 700;
+            }
+            for root-item in LibraryState.roots: VerticalLayout {
+                spacing: 2px;
+                // El nombre se envuelve: nunca se recorta.
+                Text {
+                    text: root-item.name;
+                    color: Theme.text-row;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root-item.path;
+                    color: Theme.text-muted;
+                    font-size: 10px;
+                    overflow: elide;
+                }
+            }
+            if LibraryState.roots.length == 0: Text {
+                text: "Todavía no hay carpetas.";
+                color: Theme.text-muted;
+                font-size: 12px;
+            }
+            if LibraryState.notice != "": Text {
+                text: LibraryState.notice;
+                color: Theme.gold-bright;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if LibraryState.scanning: Text {
+                text: "Escaneando…";
+                color: Theme.text-secondary;
+                font-size: 12px;
+            }
+            HorizontalLayout {
+                alignment: start;
+                AddButton { }
+            }
+        }
+    }
+}
+
 export component LibraryView inherits Rectangle {
+    callback toggle-panel();
     property <int> cols: max(1, LibraryState.columns);
     property <length> cell: (self.width - 56px - (self.cols - 1) * 16px) / self.cols;
     property <int> serial: LibraryState.filter-serial;
@@ -11,12 +110,34 @@ export component LibraryView inherits Rectangle {
     changed width => { LibraryState.resized(self.width / 1px); }
     changed serial => { list.content-y = 0; }
 
-    Text {
+    stats-text := Text {
         x: 28px; y: 0; height: 40px;
+        width: self.preferred-width;
         text: LibraryState.stats;
         color: Theme.text-secondary;
         font-size: 12px;
         vertical-alignment: center;
+    }
+
+    Rectangle {
+        x: stats-text.x + stats-text.width + 8px;
+        y: 8px;
+        width: 24px;
+        height: 24px;
+        accessible-role: button;
+        accessible-label: "Carpetas de la biblioteca";
+        accessible-action-default => { root.toggle-panel(); }
+
+        Image {
+            width: 14px;
+            height: 14px;
+            source: @image-url("icons/library-gear.svg");
+            colorize: gear-ta.has-hover ? Theme.gold-bright : Theme.text-secondary;
+        }
+        gear-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggle-panel(); }
+        }
     }
 
     list := ListView {
@@ -101,9 +222,29 @@ export component LibraryView inherits Rectangle {
         }
     }
 
-    if LibraryState.empty: Text {
+    if LibraryState.empty && LibraryState.has-albums: Text {
         text: "Ninguna carpeta coincide con la búsqueda";
         color: Theme.text-muted;
         font-size: 13px;
+    }
+
+    if LibraryState.empty && !LibraryState.has-albums: VerticalLayout {
+        alignment: center;
+        spacing: 16px;
+        padding: 48px;
+
+        Text {
+            text: LibraryState.scanning ? "Escaneando…"
+                : LibraryState.roots.length == 0 ? "Tu biblioteca está vacía."
+                : "No se encontraron temas en tus carpetas. Revisá que tengan audio y que el disco esté conectado.";
+            color: Theme.text-secondary;
+            font-size: 14px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if LibraryState.roots.length == 0: HorizontalLayout {
+            alignment: center;
+            AddButton { large: true; }
+        }
     }
 }
