@@ -1,5 +1,6 @@
 import { Theme } from "theme.slint";
 import { TrackListState, LibraryState } from "globals.slint";
+import { I18n } from "i18n.slint";
 
 component WinButton inherits Rectangle {
     in property <image> icon;
@@ -177,7 +178,7 @@ export component TopBar inherits Rectangle {
                         x: 0;
                         width: parent.width;
                         horizontal-alignment: left;
-                        text: root.show-library ? "Buscar carpeta…" : "Search music...";
+                        text: root.show-library ? I18n.t.search-folders : "Search music...";
                         color: Theme.text-muted;
                         font-size: 13px;
                         vertical-alignment: center;

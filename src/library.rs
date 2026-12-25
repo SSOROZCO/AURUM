@@ -1,10 +1,11 @@
 //! Vista Biblioteca: una carpeta de la base es un álbum.
 use crate::db::{TrackDatabase, TrackMeta};
+use crate::i18n::{self, Lang, Notice};
 use crate::scan::{start_scan, ScanMsg, ScanSummary};
 use crate::{AlbumItem, AlbumRow, AppWindow, LibraryState, RootItem};
 use image::DynamicImage;
 use rayon::prelude::*;
-use slint::{ComponentHandle, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, ModelRc, Rgb8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -18,6 +19,8 @@ use std::time::{Duration, Instant};
 const DEBOUNCE: Duration = Duration::from_millis(120);
 const THUMB_SIDE: u32 = 224;
 const THUMB_QUALITY: u8 = 82;
+// Marca de álbum con varios formatos; el texto lo pone el idioma.
+const MIXED: &str = "*";
 const COVER_NAMES: [&str; 4] = ["cover", "folder", "front", "album"];
 
 // A diferencia de slint::Image, el buffer puede cruzar de hilo.
@@ -55,6 +58,9 @@ pub struct LibraryController {
     loaded: Cell<bool>,
     generation: Cell<u64>,
     filter: RefCell<String>,
+    // Datos de lo que se ve, para rehacerlo al cambiar de idioma.
+    totals: Cell<Option<(u64, u64, u64)>>,
+    notices: RefCell<Vec<Notice>>,
     cols: Cell<usize>,
     rows: Rc<VecModel<AlbumRow>>,
     search_timer: Timer,
@@ -84,6 +90,8 @@ impl LibraryController {
             loaded: Cell::new(false),
             generation: Cell::new(0),
             filter: RefCell::default(),
+            totals: Cell::new(None),
+            notices: RefCell::default(),
             cols: Cell::new(5),
             rows,
             search_timer: Timer::default(),
@@ -166,15 +174,9 @@ impl LibraryController {
     }
 
     fn apply(&self, library: Library) {
-        if let Some(w) = self.window.upgrade() {
-            let stats = format!(
-                "{} álbumes · {} temas · {} GB",
-                thousands(library.albums.len() as u64),
-                thousands(library.tracks as u64),
-                gb_text(library.bytes)
-            );
-            w.global::<LibraryState>().set_stats(stats.into());
-        }
+        let totals = (library.albums.len() as u64, library.tracks as u64, library.bytes);
+        self.totals.set(Some(totals));
+        self.publish_stats();
         let mut albums = library.albums;
         let covers = albums
             .iter_mut()
@@ -184,6 +186,45 @@ impl LibraryController {
         self.albums.replace(albums);
         self.loaded.set(true);
         self.rebuild();
+    }
+
+    fn lang(&self) -> Lang {
+        Lang::from_u8(self.db.get_language())
+    }
+
+    fn publish_stats(&self) {
+        let (Some(w), Some((albums, tracks, bytes))) = (self.window.upgrade(), self.totals.get())
+        else {
+            return;
+        };
+        let stats = i18n::stats(self.lang(), albums, tracks, bytes);
+        w.global::<LibraryState>().set_stats(stats.into());
+    }
+
+    /// Reemplaza los avisos del panel; una lista vacía los borra.
+    fn set_notices(&self, notices: Vec<Notice>) {
+        self.notices.replace(notices);
+        self.publish_notices();
+    }
+
+    fn publish_notices(&self) {
+        let Some(w) = self.window.upgrade() else { return };
+        let lang = self.lang();
+        let lines: Vec<String> = self.notices.borrow().iter().map(|n| n.text(lang)).collect();
+        w.global::<LibraryState>().set_notice(lines.join("\n").into());
+    }
+
+    /// Rehace en el idioma actual todo lo que la Biblioteca arma en Rust.
+    pub fn retranslate(&self) {
+        let Some(w) = self.window.upgrade() else { return };
+        self.publish_stats();
+        // La interfaz borra el aviso al cerrar el panel: uno viejo no vuelve.
+        if !w.global::<LibraryState>().get_notice().is_empty() {
+            self.publish_notices();
+        }
+        if self.loaded.get() {
+            self.rebuild();
+        }
     }
 
     /// Sin raíces ni temas: se arranca en la Biblioteca.
@@ -216,11 +257,11 @@ impl LibraryController {
         }
         let known: Vec<PathBuf> = self.roots.borrow().iter().map(|r| resolved(r)).collect();
         if let Some(found) = overlap(&known, &resolved(&folder)) {
-            state.set_notice(found.message().into());
+            self.set_notices(vec![found.notice()]);
             return;
         }
         if std::fs::read_dir(&folder).is_err() {
-            state.set_notice("No se puede leer esa carpeta.".into());
+            self.set_notices(vec![Notice::Unreadable]);
             return;
         }
         // La tarea se programa antes de guardar y corre después de salir de aquí.
@@ -237,7 +278,7 @@ impl LibraryController {
         if let Err(e) = task {
             eprintln!("AURUM biblioteca: no se pudo seguir el escaneo: {e}");
             state.set_scanning(false);
-            state.set_notice("No se pudo iniciar el escaneo.".into());
+            self.set_notices(vec![Notice::ScanNotStarted]);
             return;
         }
 
@@ -245,24 +286,20 @@ impl LibraryController {
         roots.push(folder.clone());
         if let Err(e) = self.db.put_library_roots(&roots) {
             eprintln!("AURUM biblioteca: no se pudo guardar la raíz: {e}");
-            state.set_notice("No se pudo guardar la carpeta.".into());
+            self.set_notices(vec![Notice::NotSaved]);
             return;
         }
         self.roots.replace(roots);
         self.publish_roots();
-        state.set_notice(SharedString::default());
+        self.set_notices(Vec::new());
         state.set_scanning(true);
     }
 
-    fn finish_scan(self: &Rc<Self>, mut notes: Vec<String>, skipped: usize) {
-        match skipped {
-            0 => {}
-            1 => notes.push("Se saltó 1 carpeta que no se pudo leer.".into()),
-            n => notes.push(format!("Se saltaron {n} carpetas que no se pudieron leer.")),
+    fn finish_scan(self: &Rc<Self>, mut notes: Vec<Notice>, skipped: usize) {
+        if skipped > 0 {
+            notes.push(Notice::Skipped(skipped));
         }
-        if let Some(w) = self.window.upgrade() {
-            w.global::<LibraryState>().set_notice(notes.join("\n").into());
-        }
+        self.set_notices(notes);
         self.scan_finished.set(true);
         self.reload();
     }
@@ -276,7 +313,7 @@ impl LibraryController {
             return;
         }
         state.set_confirm_index(-1);
-        state.set_notice(SharedString::default());
+        self.set_notices(Vec::new());
         state.set_scanning(true);
         let this = self.clone();
         let task = slint::spawn_local(async move {
@@ -289,7 +326,7 @@ impl LibraryController {
                     notes.push(note);
                 } else if let Err(e) = clean_ghosts(this.db.clone(), root).await {
                     eprintln!("AURUM biblioteca: no se pudo limpiar {name}: {e}");
-                    notes.push(format!("No se pudo limpiar {name}."));
+                    notes.push(Notice::NotCleaned(name));
                 }
             }
             this.finish_scan(notes, skipped);
@@ -320,10 +357,10 @@ impl LibraryController {
             .and_then(|_| self.db.put_library_roots(&roots));
         if let Err(e) = result {
             eprintln!("AURUM biblioteca: no se pudo quitar la raíz: {e}");
-            state.set_notice("No se pudo quitar la carpeta.".into());
+            self.set_notices(vec![Notice::NotRemoved]);
             return None;
         }
-        state.set_notice(SharedString::default());
+        self.set_notices(Vec::new());
         forget_dev(&self.db, &root);
         self.roots.replace(roots);
         self.publish_roots();
@@ -339,6 +376,7 @@ impl LibraryController {
 
     fn rebuild(&self) {
         let cols = self.cols.get();
+        let lang = self.lang();
         let filter = self.filter.borrow();
         let albums = self.albums.borrow();
         let covers = self.covers.borrow();
@@ -360,7 +398,10 @@ impl LibraryController {
                     .map(|&(id, a, cover)| AlbumItem {
                         id: id as i32,
                         name: a.name.as_str().into(),
-                        format: a.format.as_str().into(),
+                        format: match a.format.as_str() {
+                            MIXED => i18n::mixed(lang).into(),
+                            other => other.into(),
+                        },
                         cover: cover.clone(),
                     })
                     .collect();
@@ -388,11 +429,11 @@ enum Overlap {
 }
 
 impl Overlap {
-    fn message(&self) -> &'static str {
+    fn notice(&self) -> Notice {
         match self {
-            Overlap::Same => "Esa carpeta ya está en la biblioteca.",
-            Overlap::Inside => "Esa carpeta está dentro de otra ya agregada.",
-            Overlap::Contains => "Esa carpeta contiene a otra ya agregada.",
+            Overlap::Same => Notice::AlreadyAdded,
+            Overlap::Inside => Notice::InsideAnother,
+            Overlap::Contains => Notice::ContainsAnother,
         }
     }
 }
@@ -439,16 +480,14 @@ fn verdict(
     summary: &ScanSummary,
     saved: Option<u64>,
     current: Option<u64>,
-) -> Option<String> {
+) -> Option<Notice> {
     let moved = matches!((saved, current), (Some(a), Some(b)) if a != b);
     if moved && (summary.failed || summary.found == 0) {
-        Some(format!(
-            "Parece que el disco de {name} no está conectado. Se conserva como estaba."
-        ))
+        Some(Notice::DiskMissing(name.to_string()))
     } else if summary.failed {
-        Some(format!("No se pudo leer {name}, se conserva como estaba."))
+        Some(Notice::ReadFailed(name.to_string()))
     } else if summary.found == 0 {
-        Some(format!("No se encontró música en {name}, se conserva como estaba."))
+        Some(Notice::NoMusic(name.to_string()))
     } else {
         None
     }
@@ -526,7 +565,7 @@ fn forget_dev(db: &TrackDatabase, root: &Path) {
 
 /// Escanea una raíz y decide el aviso. El dev se aprende o actualiza solo si
 /// se encontró música.
-async fn check_root(db: Arc<TrackDatabase>, root: &Path) -> (ScanSummary, Option<String>) {
+async fn check_root(db: Arc<TrackDatabase>, root: &Path) -> (ScanSummary, Option<Notice>) {
     let saved = saved_dev(&db, root);
     // Se lee antes de escanear: es el del montaje que se va a recorrer.
     let current = std::fs::metadata(root).ok().map(|m| m.dev());
@@ -547,25 +586,6 @@ async fn clean_ghosts(db: Arc<TrackDatabase>, root: PathBuf) -> anyhow::Result<(
         let _ = tx.send_blocking(result);
     });
     rx.recv().await?
-}
-
-/// Entero con punto como separador de miles.
-fn thousands(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push('.');
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// GB decimales con un decimal. Se redondea en enteros antes de separar.
-fn gb_text(bytes: u64) -> String {
-    let tenths = bytes.saturating_add(50_000_000) / 100_000_000;
-    format!("{},{}", thousands(tenths / 10), tenths % 10)
 }
 
 fn row(kind: i32, letter: String, albums: Vec<AlbumItem>) -> AlbumRow {
@@ -688,7 +708,7 @@ fn group(metas: &[TrackMeta]) -> Vec<Album> {
         .map(|(folder, (mut formats, dsd_file, track))| {
             let mut format = match formats.len() {
                 1 => formats.pop_first().unwrap_or_default(),
-                _ => "MIXTO".to_string(),
+                _ => MIXED.to_string(),
             };
             if format == "DSD" {
                 if let Some(path) = dsd_file {
@@ -924,7 +944,7 @@ mod tests {
         let empty = ScanSummary::default();
         let music = ScanSummary { found: 1, ..Default::default() };
         let says_disk = |s: &ScanSummary, saved, current| {
-            verdict("x", s, saved, current).is_some_and(|n| n.starts_with("Parece que el disco"))
+            matches!(verdict("x", s, saved, current), Some(Notice::DiskMissing(_)))
         };
         assert!(says_disk(&empty, Some(1), Some(2)));
         assert!(says_disk(&failed, Some(1), Some(2)));
@@ -933,23 +953,6 @@ mod tests {
         assert!(!says_disk(&empty, None, Some(2)));
         assert!(!says_disk(&failed, Some(1), None));
         assert!(verdict("x", &music, Some(1), Some(2)).is_none());
-    }
-
-    #[test]
-    fn miles() {
-        assert_eq!(thousands(0), "0");
-        assert_eq!(thousands(999), "999");
-        assert_eq!(thousands(1000), "1.000");
-        assert_eq!(thousands(17251), "17.251");
-        assert_eq!(thousands(1_000_000), "1.000.000");
-    }
-
-    #[test]
-    fn gigas() {
-        assert_eq!(gb_text(0), "0,0");
-        assert_eq!(gb_text(999_950_000), "1,0");
-        assert_eq!(gb_text(1_543_300_000_000), "1.543,3");
-        assert_eq!(gb_text(1_543_970_000_000), "1.544,0");
     }
 
     #[test]

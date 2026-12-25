@@ -1,6 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { LibraryState } from "globals.slint";
+import { I18n } from "i18n.slint";
 
 component AddButton inherits Rectangle {
     in property <bool> large;
@@ -13,13 +14,13 @@ component AddButton inherits Rectangle {
     background: ta.has-hover ? Theme.gold-pressed : Theme.gold-dim-strong;
     opacity: LibraryState.scanning ? 0.4 : 1.0;
     accessible-role: button;
-    accessible-label: "Agregar carpeta";
+    accessible-label: I18n.t.add-folder;
     accessible-action-default => {
         if (!LibraryState.scanning) { LibraryState.add-root(); }
     }
 
     Text {
-        text: "+ Agregar carpeta";
+        text: "+ " + I18n.t.add-folder;
         color: Theme.text-primary;
         font-size: root.large ? 15px : 12px;
         horizontal-alignment: center;
@@ -87,7 +88,7 @@ export component LibraryPanel inherits Rectangle {
             spacing: 10px;
 
             Text {
-                text: "Carpetas de la biblioteca";
+                text: I18n.t.library-folders;
                 color: Theme.gold;
                 font-size: 14px;
                 font-weight: 700;
@@ -115,7 +116,7 @@ export component LibraryPanel inherits Rectangle {
                     width: 24px;
                     height: 24px;
                     label: "✕";
-                    accessible-label: "Quitar " + root-item.name;
+                    accessible-label: I18n.t.remove-named + root-item.name;
                     enabled: !LibraryState.scanning;
                     clicked => { LibraryState.confirm-index = idx; }
                 }
@@ -123,8 +124,8 @@ export component LibraryPanel inherits Rectangle {
             if LibraryState.confirm-index >= 0: VerticalLayout {
                 spacing: 8px;
                 Text {
-                    text: "¿Quitar " + LibraryState.roots[LibraryState.confirm-index].name
-                        + " de la biblioteca? Se borra del índice, tus archivos no se tocan.";
+                    text: I18n.t.confirm-before + LibraryState.roots[LibraryState.confirm-index].name
+                        + I18n.t.confirm-after;
                     color: Theme.gold-bright;
                     font-size: 12px;
                     wrap: word-wrap;
@@ -133,18 +134,18 @@ export component LibraryPanel inherits Rectangle {
                     alignment: end;
                     spacing: 8px;
                     PanelButton {
-                        label: "Cancelar";
+                        label: I18n.t.cancel;
                         clicked => { LibraryState.confirm-index = -1; }
                     }
                     PanelButton {
-                        label: "Quitar";
+                        label: I18n.t.remove;
                         enabled: !LibraryState.scanning;
                         clicked => { LibraryState.remove-root(LibraryState.confirm-index); }
                     }
                 }
             }
             if LibraryState.roots.length == 0: Text {
-                text: "Todavía no hay carpetas.";
+                text: I18n.t.no-folders;
                 color: Theme.text-muted;
                 font-size: 12px;
             }
@@ -155,7 +156,7 @@ export component LibraryPanel inherits Rectangle {
                 wrap: word-wrap;
             }
             if LibraryState.scanning: Text {
-                text: "Escaneando…";
+                text: I18n.t.scanning;
                 color: Theme.text-secondary;
                 font-size: 12px;
             }
@@ -164,7 +165,7 @@ export component LibraryPanel inherits Rectangle {
                 spacing: 8px;
                 AddButton { }
                 PanelButton {
-                    label: "Reescanear";
+                    label: I18n.t.rescan;
                     enabled: !LibraryState.scanning && LibraryState.roots.length > 0;
                     clicked => { LibraryState.rescan(); }
                 }
@@ -198,7 +199,7 @@ export component LibraryView inherits Rectangle {
         width: 24px;
         height: 24px;
         accessible-role: button;
-        accessible-label: "Carpetas de la biblioteca";
+        accessible-label: I18n.t.library-folders;
         accessible-action-default => { root.toggle-panel(); }
 
         Image {
@@ -296,7 +297,7 @@ export component LibraryView inherits Rectangle {
     }
 
     if LibraryState.empty && LibraryState.has-albums: Text {
-        text: "Ninguna carpeta coincide con la búsqueda";
+        text: I18n.t.no-match;
         color: Theme.text-muted;
         font-size: 13px;
     }
@@ -307,9 +308,9 @@ export component LibraryView inherits Rectangle {
         padding: 48px;
 
         Text {
-            text: LibraryState.scanning ? "Escaneando…"
-                : LibraryState.roots.length == 0 ? "Tu biblioteca está vacía."
-                : "No se encontraron temas en tus carpetas. Revisá que tengan audio y que el disco esté conectado.";
+            text: LibraryState.scanning ? I18n.t.scanning
+                : LibraryState.roots.length == 0 ? I18n.t.empty-library
+                : I18n.t.no-tracks;
             color: Theme.text-secondary;
             font-size: 14px;
             horizontal-alignment: center;

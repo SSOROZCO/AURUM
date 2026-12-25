@@ -693,7 +693,8 @@ impl App {
             }
             let app = app.clone();
             slint::spawn_local(async move {
-                if let Some(folder) = app.pick_folder("Agregar carpeta a la biblioteca").await {
+                let title = i18n::texts(app.lang()).add_folder_title;
+                if let Some(folder) = app.pick_folder(&title).await {
                     app.library.add_root(folder);
                 }
                 app.picking_root.set(false);
@@ -855,6 +856,7 @@ impl App {
         // Lo dinámico se rehace acá.
         let status = self.output_status_text(lang, self.db.get_output_rate());
         window.set_output_status(status.into());
+        self.library.retranslate();
     }
 
     fn register_language(self: &Rc<Self>) {

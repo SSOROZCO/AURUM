@@ -63,6 +63,21 @@ fn english() -> Texts {
         shortcuts_heading: "SHORTCUTS".into(),
         shortcuts_left: "Space — Play / Pause\n← → — Seek 5 s\nShift ← → — Seek 30 s\n0–9 — Jump to 0–90%\nHome — Restart track\nCtrl ← → — Previous / Next\n↑ ↓ — Volume\nM — Mute".into(),
         shortcuts_right: "S — Shuffle\nR — Repeat Off → All → One\nL — Go to playing track\nCtrl+F or / — Search\nEnter — Play first match\nEsc — Clear search\nCtrl+O — Open Folder\nCtrl+B — Library\nCtrl+Q — Quit".into(),
+        add_folder: "Add folder".into(),
+        add_folder_title: "Add folder to library".into(),
+        library_folders: "Library folders".into(),
+        remove_named: "Remove ".into(),
+        confirm_before: "Remove ".into(),
+        confirm_after: " from the library? It will be removed from the index; your files will not be touched.".into(),
+        cancel: "Cancel".into(),
+        remove: "Remove".into(),
+        rescan: "Rescan".into(),
+        no_folders: "No folders yet.".into(),
+        scanning: "Scanning…".into(),
+        no_match: "No folder matches your search".into(),
+        empty_library: "Your library is empty.".into(),
+        no_tracks: "No tracks were found in your folders. Check that they contain audio and that the disk is connected.".into(),
+        search_folders: "Search folders…".into(),
     }
 }
 
@@ -87,7 +102,141 @@ fn castellano() -> Texts {
         shortcuts_heading: "ATAJOS DE TECLADO".into(),
         shortcuts_left: "Space — Reproducir / Pausar\n← → — Desplazarse 5 s\nShift ← → — Desplazarse 30 s\n0–9 — Saltar al 0–90 %\nHome — Reiniciar el tema\nCtrl ← → — Anterior / Siguiente\n↑ ↓ — Volumen\nM — Silenciar".into(),
         shortcuts_right: "S — Orden aleatorio\nR — Repetir: No → Todo → Uno\nL — Ir al tema en reproducción\nCtrl+F o / — Buscar\nEnter — Reproducir la primera coincidencia\nEsc — Borrar la búsqueda\nCtrl+O — Open Folder\nCtrl+B — Biblioteca\nCtrl+Q — Salir".into(),
+        add_folder: "Agregar carpeta".into(),
+        add_folder_title: "Agregar carpeta a la biblioteca".into(),
+        library_folders: "Carpetas de la biblioteca".into(),
+        remove_named: "Quitar ".into(),
+        confirm_before: "¿Quitar ".into(),
+        confirm_after: " de la biblioteca? Se borrará del índice; sus archivos no se tocan.".into(),
+        cancel: "Cancelar".into(),
+        remove: "Quitar".into(),
+        rescan: "Reescanear".into(),
+        no_folders: "Todavía no hay carpetas.".into(),
+        scanning: "Escaneando…".into(),
+        no_match: "Ninguna carpeta coincide con la búsqueda".into(),
+        empty_library: "Su biblioteca está vacía.".into(),
+        no_tracks: "No se encontraron temas en sus carpetas. Compruebe que tengan audio y que el disco esté conectado.".into(),
+        search_folders: "Buscar carpeta…".into(),
     }
+}
+
+/// Avisos de la Biblioteca. Se guarda el motivo y no la frase, para poder
+/// repetirlos en el otro idioma.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Notice {
+    AlreadyAdded,
+    InsideAnother,
+    ContainsAnother,
+    Unreadable,
+    ScanNotStarted,
+    NotSaved,
+    NotRemoved,
+    NotCleaned(String),
+    ReadFailed(String),
+    NoMusic(String),
+    DiskMissing(String),
+    Skipped(usize),
+}
+
+impl Notice {
+    pub fn text(&self, lang: Lang) -> String {
+        use Lang::{EnGb, EsRp};
+        use Notice::*;
+        let fixed = |en: &str, es: &str| match lang {
+            EnGb => en.to_string(),
+            EsRp => es.to_string(),
+        };
+        match self {
+            AlreadyAdded => fixed("That folder is already in the library.",
+                "Esa carpeta ya está en la biblioteca."),
+            InsideAnother => fixed("That folder is inside one already added.",
+                "Esa carpeta está dentro de otra ya agregada."),
+            ContainsAnother => fixed("That folder contains one already added.",
+                "Esa carpeta contiene a otra ya agregada."),
+            Unreadable => fixed("That folder cannot be read.", "No se puede leer esa carpeta."),
+            ScanNotStarted => fixed("The scan could not be started.",
+                "No se pudo iniciar el escaneo."),
+            NotSaved => fixed("The folder could not be saved.", "No se pudo guardar la carpeta."),
+            NotRemoved => fixed("The folder could not be removed.",
+                "No se pudo quitar la carpeta."),
+            NotCleaned(name) => match lang {
+                EnGb => format!("{name} could not be cleaned up."),
+                EsRp => format!("No se pudo limpiar {name}."),
+            },
+            ReadFailed(name) => match lang {
+                EnGb => format!("{name} could not be read; it has been kept as it was."),
+                EsRp => format!("No se pudo leer {name}, se conserva como estaba."),
+            },
+            NoMusic(name) => match lang {
+                EnGb => format!("No music found in {name}; it has been kept as it was."),
+                EsRp => format!("No se encontró música en {name}, se conserva como estaba."),
+            },
+            DiskMissing(name) => match lang {
+                EnGb => format!(
+                    "The disk for {name} does not seem to be connected. It has been kept as it was."
+                ),
+                EsRp => format!(
+                    "Parece que el disco de {name} no está conectado. Se conserva como estaba."
+                ),
+            },
+            Skipped(1) => fixed("Skipped 1 folder that could not be read.",
+                "Se saltó 1 carpeta que no se pudo leer."),
+            Skipped(n) => {
+                let n = thousands(lang, *n as u64);
+                match lang {
+                    EnGb => format!("Skipped {n} folders that could not be read."),
+                    EsRp => format!("Se saltaron {n} carpetas que no se pudieron leer."),
+                }
+            }
+        }
+    }
+}
+
+/// Etiqueta de un álbum con más de un formato.
+pub fn mixed(lang: Lang) -> &'static str {
+    match lang {
+        Lang::EnGb => "MIXED",
+        Lang::EsRp => "MIXTO",
+    }
+}
+
+/// Estadísticas de la Biblioteca. Singular solo con 1.
+pub fn stats(lang: Lang, albums: u64, tracks: u64, bytes: u64) -> String {
+    let (album, track) = match lang {
+        Lang::EnGb => (["album", "albums"], ["track", "tracks"]),
+        Lang::EsRp => (["álbum", "álbumes"], ["tema", "temas"]),
+    };
+    let count = |n: u64, noun: [&str; 2]| {
+        format!("{} {}", thousands(lang, n), noun[usize::from(n != 1)])
+    };
+    format!("{} · {} · {} GB", count(albums, album), count(tracks, track), gb_text(lang, bytes))
+}
+
+/// Entero con separador de miles según el idioma.
+fn thousands(lang: Lang, n: u64) -> String {
+    let separator = match lang {
+        Lang::EnGb => ',',
+        Lang::EsRp => '.',
+    };
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(separator);
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// GB decimales con un decimal. Se redondea en enteros antes de separar.
+fn gb_text(lang: Lang, bytes: u64) -> String {
+    let tenths = bytes.saturating_add(50_000_000) / 100_000_000;
+    let decimal = match lang {
+        Lang::EnGb => '.',
+        Lang::EsRp => ',',
+    };
+    format!("{}{decimal}{}", thousands(lang, tenths / 10), tenths % 10)
 }
 
 #[cfg(test)]
@@ -99,5 +248,24 @@ mod tests {
         assert_eq!(Lang::from_u8(Lang::EsRp.as_u8()), Lang::EsRp);
         assert_eq!(Lang::from_u8(Lang::EnGb.as_u8()), Lang::EnGb);
         assert_eq!(Lang::from_u8(200), Lang::EnGb);
+    }
+
+    #[test]
+    fn miles_y_gigas() {
+        assert_eq!(thousands(Lang::EsRp, 999), "999");
+        assert_eq!(thousands(Lang::EsRp, 1_000_000), "1.000.000");
+        assert_eq!(thousands(Lang::EnGb, 17251), "17,251");
+        assert_eq!(gb_text(Lang::EsRp, 1_543_300_000_000), "1.543,3");
+        assert_eq!(gb_text(Lang::EnGb, 1_543_970_000_000), "1,544.0");
+        assert_eq!(gb_text(Lang::EsRp, 999_950_000), "1,0");
+    }
+
+    #[test]
+    fn singular_y_plural() {
+        let gb = 31_100_000_000;
+        assert_eq!(stats(Lang::EsRp, 1, 1, gb), "1 álbum · 1 tema · 31,1 GB");
+        assert_eq!(stats(Lang::EnGb, 1, 1, gb), "1 album · 1 track · 31.1 GB");
+        assert_eq!(stats(Lang::EsRp, 1388, 0, gb), "1.388 álbumes · 0 temas · 31,1 GB");
+        assert_eq!(stats(Lang::EnGb, 1388, 2, gb), "1,388 albums · 2 tracks · 31.1 GB");
     }
 }
