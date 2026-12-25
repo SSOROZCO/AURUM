@@ -53,11 +53,24 @@ export component LibraryView inherits Rectangle {
                     height: parent.art;
                     border-radius: Theme.radius-cover;
                     background: Theme.bg-elevated;
+                    clip: true;
                     Rectangle {
                         border-radius: parent.border-radius;
                         border-width: 1px;
                         border-color: Theme.cover-border;
                         background: @linear-gradient(135deg, #c9a86a66 0%, #c9a86a0a 100%);
+                    }
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: album.cover;
+                        image-fit: cover;
+                    }
+                    // Borde por encima de la tapa.
+                    Rectangle {
+                        border-radius: parent.border-radius;
+                        border-width: 1px;
+                        border-color: Theme.cover-border;
                     }
                 }
                 Text {

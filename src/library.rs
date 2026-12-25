@@ -1,15 +1,24 @@
 //! Vista Biblioteca: una carpeta de la base es un álbum.
 use crate::db::{TrackDatabase, TrackMeta};
 use crate::{AlbumItem, AlbumRow, AppWindow, LibraryState};
-use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
+use image::DynamicImage;
+use slint::{ComponentHandle, ModelRc, Rgb8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const DEBOUNCE: Duration = Duration::from_millis(120);
+const THUMB_SIDE: u32 = 224;
+const THUMB_QUALITY: u8 = 82;
+const COVER_NAMES: [&str; 4] = ["cover", "folder", "front", "album"];
+
+// A diferencia de slint::Image, el buffer puede cruzar de hilo.
+type Pixels = SharedPixelBuffer<Rgb8Pixel>;
 
 struct Album {
     name: String,
@@ -17,6 +26,10 @@ struct Album {
     order: Vec<u32>,
     letter: char,
     format: String,
+    folder: PathBuf,
+    // Tema de menor ruta, para buscar la portada embebida.
+    track: PathBuf,
+    cover: Option<Pixels>,
 }
 
 struct Library {
@@ -29,6 +42,10 @@ pub struct LibraryController {
     window: slint::Weak<AppWindow>,
     db: Arc<TrackDatabase>,
     albums: RefCell<Vec<Album>>,
+    // Alineadas por índice con `albums`.
+    covers: RefCell<Vec<slint::Image>>,
+    // Una carga a la vez: evita generar dos veces las mismas miniaturas.
+    load_lock: Arc<Mutex<()>>,
     loaded: Cell<bool>,
     generation: Cell<u64>,
     filter: RefCell<String>,
@@ -49,6 +66,8 @@ impl LibraryController {
             window: window.as_weak(),
             db,
             albums: RefCell::default(),
+            covers: RefCell::default(),
+            load_lock: Arc::default(),
             loaded: Cell::new(false),
             generation: Cell::new(0),
             filter: RefCell::default(),
@@ -101,7 +120,9 @@ impl LibraryController {
         let started = Instant::now();
         let db = self.db.clone();
         let (tx, rx) = async_channel::bounded(1);
+        let lock = self.load_lock.clone();
         std::thread::spawn(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             let _ = tx.send_blocking(load(&db));
         });
         let this = self.clone();
@@ -134,7 +155,13 @@ impl LibraryController {
             );
             w.global::<LibraryState>().set_stats(stats.into());
         }
-        self.albums.replace(library.albums);
+        let mut albums = library.albums;
+        let covers = albums
+            .iter_mut()
+            .map(|a| a.cover.take().map(slint::Image::from_rgb8).unwrap_or_default())
+            .collect();
+        self.covers.replace(covers);
+        self.albums.replace(albums);
         self.loaded.set(true);
         self.rebuild();
     }
@@ -143,15 +170,24 @@ impl LibraryController {
         let cols = self.cols.get();
         let filter = self.filter.borrow();
         let albums = self.albums.borrow();
-        let found: Vec<&Album> = albums.iter().filter(|a| a.search.contains(filter.as_str())).collect();
+        let covers = self.covers.borrow();
+        let found: Vec<(&Album, &slint::Image)> = albums
+            .iter()
+            .zip(covers.iter())
+            .filter(|(a, _)| a.search.contains(filter.as_str()))
+            .collect();
 
         let mut rows = Vec::new();
-        for group in found.chunk_by(|a, b| a.letter == b.letter) {
-            rows.push(row(0, group[0].letter.to_string(), Vec::new()));
+        for group in found.chunk_by(|a, b| a.0.letter == b.0.letter) {
+            rows.push(row(0, group[0].0.letter.to_string(), Vec::new()));
             for chunk in group.chunks(cols) {
                 let items = chunk
                     .iter()
-                    .map(|a| AlbumItem { name: a.name.as_str().into(), format: a.format.as_str().into() })
+                    .map(|&(a, cover)| AlbumItem {
+                        name: a.name.as_str().into(),
+                        format: a.format.as_str().into(),
+                        cover: cover.clone(),
+                    })
                     .collect();
                 rows.push(row(1, String::new(), items));
             }
@@ -179,16 +215,99 @@ fn load(db: &TrackDatabase) -> anyhow::Result<Library> {
         .filter_map(|m| std::fs::metadata(&m.path).ok())
         .map(|m| m.len())
         .sum();
-    Ok(Library { albums: group(&metas), tracks: metas.len(), bytes })
+    let mut albums = group(&metas);
+    for a in &mut albums {
+        // Una tapa rota deja ese álbum sin imagen y la carga sigue.
+        let cover = catch_unwind(AssertUnwindSafe(|| load_cover(db, &a.folder, &a.track)));
+        a.cover = cover.unwrap_or(None);
+    }
+    Ok(Library { albums, tracks: metas.len(), bytes })
+}
+
+/// Miniatura guardada, portada embebida o imagen suelta, en ese orden.
+fn load_cover(db: &TrackDatabase, folder: &Path, track: &Path) -> Option<Pixels> {
+    if let Some(image) = db.get_thumb(folder).ok().flatten().and_then(|b| decode(&b)) {
+        return Some(pixels(&shrink(image)));
+    }
+    let image = db
+        .get_cover_art(track)
+        .ok()
+        .flatten()
+        .and_then(|b| decode(&b))
+        .or_else(|| folder_image(folder))?;
+    let thumb = shrink(image);
+    if let Some(jpeg) = encode_jpeg(&thumb) {
+        // Si no se puede guardar, se regenera en la próxima carga.
+        let _ = db.put_thumb(folder, &jpeg);
+    }
+    Some(pixels(&thumb))
+}
+
+fn decode(bytes: &[u8]) -> Option<DynamicImage> {
+    image::load_from_memory(bytes).ok()
+}
+
+/// Reduce hasta THUMB_SIDE conservando la proporción; nunca amplía.
+fn shrink(image: DynamicImage) -> image::RgbImage {
+    if image.width() > THUMB_SIDE || image.height() > THUMB_SIDE {
+        image.thumbnail(THUMB_SIDE, THUMB_SIDE).into_rgb8()
+    } else {
+        image.into_rgb8()
+    }
+}
+
+fn encode_jpeg(image: &image::RgbImage) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, THUMB_QUALITY)
+        .encode_image(image)
+        .ok()?;
+    Some(out)
+}
+
+fn pixels(image: &image::RgbImage) -> Pixels {
+    Pixels::clone_from_slice(image.as_raw(), image.width(), image.height())
+}
+
+/// Imágenes de la carpeta: primero los nombres conocidos, después por tamaño.
+fn image_candidates(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    let mut found: Vec<(usize, Reverse<u64>, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            // AppleDouble de macOS: no son imágenes.
+            if path.file_name()?.to_string_lossy().starts_with("._") {
+                return None;
+            }
+            let ext = path.extension()?.to_str()?.to_lowercase();
+            if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp") {
+                return None;
+            }
+            let stem = path.file_stem()?.to_string_lossy().to_lowercase();
+            let rank = COVER_NAMES.iter().position(|n| *n == stem).unwrap_or(COVER_NAMES.len());
+            let size = std::fs::metadata(&path).ok()?.len();
+            Some((rank, Reverse(size), path))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, _, path)| path).collect()
+}
+
+fn folder_image(folder: &Path) -> Option<DynamicImage> {
+    image_candidates(folder)
+        .iter()
+        .find_map(|path| decode(&std::fs::read(path).ok()?))
 }
 
 fn group(metas: &[TrackMeta]) -> Vec<Album> {
     // Por carpeta: formatos presentes y un archivo DSD representante.
-    let mut folders: HashMap<&Path, (BTreeSet<String>, Option<&Path>)> = HashMap::new();
+    let mut folders: HashMap<&Path, (BTreeSet<String>, Option<&Path>, Option<&Path>)> = HashMap::new();
     for meta in metas {
         let Some(folder) = meta.path.parent() else { continue };
         let label = format_label(&meta.path);
-        let (formats, dsd_file) = folders.entry(folder).or_default();
+        let (formats, dsd_file, track) = folders.entry(folder).or_default();
+        let current = meta.path.as_path();
+        *track = Some(track.map_or(current, |p| p.min(current)));
         if label == "DSD" {
             // La menor ruta, para que no dependa del orden de la base.
             let path = meta.path.as_path();
@@ -198,7 +317,7 @@ fn group(metas: &[TrackMeta]) -> Vec<Album> {
     }
     let mut albums: Vec<Album> = folders
         .into_iter()
-        .map(|(folder, (mut formats, dsd_file))| {
+        .map(|(folder, (mut formats, dsd_file, track))| {
             let mut format = match formats.len() {
                 1 => formats.pop_first().unwrap_or_default(),
                 _ => "MIXTO".to_string(),
@@ -208,7 +327,10 @@ fn group(metas: &[TrackMeta]) -> Vec<Album> {
                     format = read_dsd_label(path).to_string();
                 }
             }
-            album(display_name(folder), format)
+            let mut item = album(display_name(folder), format);
+            item.folder = folder.to_path_buf();
+            item.track = track.map(Path::to_path_buf).unwrap_or_default();
+            item
         })
         .collect();
     // "#" primero; a igual clave decide el nombre visible.
@@ -273,7 +395,16 @@ fn album(name: String, format: String) -> Album {
         .and_then(|c| c.to_uppercase().next())
         .unwrap_or('#');
     let order = sort_key(&search[start.unwrap_or(0)..]);
-    Album { name, search, order, letter, format }
+    Album {
+        name,
+        search,
+        order,
+        letter,
+        format,
+        folder: PathBuf::new(),
+        track: PathBuf::new(),
+        cover: None,
+    }
 }
 
 fn is_letter(c: char) -> bool {
@@ -348,6 +479,30 @@ mod tests {
         assert_eq!(letter("A\u{301}gaetis"), 'A');
         assert!(!normalize("Ñandú").contains("nandu"));
         assert!(normalize("Björk").contains("bjork"));
+    }
+
+    #[test]
+    fn miniatura_sin_ampliar() {
+        let big = shrink(DynamicImage::new_rgb8(1000, 500));
+        assert_eq!(big.dimensions(), (224, 112));
+        assert_eq!(shrink(DynamicImage::new_rgb8(100, 80)).dimensions(), (100, 80));
+        let jpeg = encode_jpeg(&big).unwrap();
+        assert_eq!(decode(&jpeg).unwrap().width(), 224);
+    }
+
+    #[test]
+    fn preferencia_de_tapa() {
+        let dir = std::env::temp_dir().join(format!("aurum-tapas-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, size) in [("scan.png", 30), ("back.jpg", 90), ("Cover.JPG", 1), ("._cover.jpg", 99)] {
+            std::fs::write(dir.join(name), vec![0u8; size]).unwrap();
+        }
+        let names: Vec<_> = image_candidates(&dir)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names, ["Cover.JPG", "back.jpg", "scan.png"]);
     }
 
     #[test]

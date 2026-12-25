@@ -60,6 +60,7 @@ pub struct TrackDatabase {
     tracks: fjall::Keyspace,
     peaks: fjall::Keyspace,
     covers: fjall::Keyspace,
+    thumbs: fjall::Keyspace,
     state: fjall::Keyspace,
 }
 
@@ -69,8 +70,9 @@ impl TrackDatabase {
         let tracks = db.keyspace("tracks", KeyspaceCreateOptions::default)?;
         let peaks = db.keyspace("peaks", KeyspaceCreateOptions::default)?;
         let covers = db.keyspace("covers", KeyspaceCreateOptions::default)?;
+        let thumbs = db.keyspace("thumbs", KeyspaceCreateOptions::default)?;
         let state = db.keyspace("state", KeyspaceCreateOptions::default)?;
-        Ok(Self { db, tracks, peaks, covers, state })
+        Ok(Self { db, tracks, peaks, covers, thumbs, state })
     }
 
     /// Flush all pending writes to disk.
@@ -82,7 +84,7 @@ impl TrackDatabase {
     /// Flush memtables to segments and compact, so the write-ahead journals do
     /// not linger on disk between runs. Called on a clean exit.
     pub fn flush_and_compact(&self) -> Result<()> {
-        for ks in [&self.tracks, &self.peaks, &self.covers, &self.state] {
+        for ks in [&self.tracks, &self.peaks, &self.covers, &self.thumbs, &self.state] {
             ks.rotate_memtable_and_wait()?;
             ks.major_compact()?;
         }
@@ -134,6 +136,21 @@ impl TrackDatabase {
     pub fn get_cover_art<P: AsRef<Path>>(&self, path: P) -> Result<Option<Vec<u8>>> {
         let key = path.as_ref().to_string_lossy().to_string();
         if let Some(value) = self.covers.get(key.as_bytes())? {
+            return Ok(Some(value.to_vec()));
+        }
+        Ok(None)
+    }
+
+    /// Miniatura JPEG de un álbum; la clave es la ruta de la carpeta.
+    pub fn put_thumb<P: AsRef<Path>>(&self, folder: P, jpeg: &[u8]) -> Result<()> {
+        let key = folder.as_ref().to_string_lossy().to_string();
+        self.thumbs.insert(key.as_bytes(), jpeg)?;
+        Ok(())
+    }
+
+    pub fn get_thumb<P: AsRef<Path>>(&self, folder: P) -> Result<Option<Vec<u8>>> {
+        let key = folder.as_ref().to_string_lossy().to_string();
+        if let Some(value) = self.thumbs.get(key.as_bytes())? {
             return Ok(Some(value.to_vec()));
         }
         Ok(None)
