@@ -199,6 +199,18 @@ impl TrackDatabase {
         Ok(())
     }
 
+    /// Vacía el índice y olvida las raíces y sus dispositivos. Los ajustes
+    /// del keyspace de estado quedan; los archivos de música no se tocan.
+    pub fn clear_library(&self) -> Result<()> {
+        // Primero los temas: si algo falla, las raíces siguen y se reintenta.
+        for ks in [&self.tracks, &self.peaks, &self.covers, &self.thumbs, &self.years] {
+            ks.clear()?;
+        }
+        self.state.remove(b"library_roots")?;
+        self.state.remove(b"library_root_devs")?;
+        self.persist()
+    }
+
     pub fn remove_thumb<P: AsRef<Path>>(&self, folder: P) -> Result<()> {
         let key = folder.as_ref().to_string_lossy().to_string();
         self.thumbs.remove(key.as_bytes())?;

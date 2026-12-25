@@ -721,6 +721,18 @@ impl App {
         let app = self.clone();
         state.on_rescan(move || app.library.rescan());
         let app = self.clone();
+        state.on_clear_library(move || {
+            // Un Open Folder a medio escanear volvería a llenar el índice.
+            if app.window().global::<TrackListState>().get_loading() {
+                return;
+            }
+            if app.library.clear() {
+                // Si no se olvida, el arranque vuelve a escanearla.
+                *app.last_folder.borrow_mut() = PathBuf::new();
+                app.save_state();
+            }
+        });
+        let app = self.clone();
         state.on_remove_root(move |index| {
             let Some(root) = app.library.remove_root(index) else {
                 return;
@@ -880,10 +892,13 @@ impl App {
             return;
         }
         let meta = self.db.get_track_meta(&path).ok().flatten();
-        let (_, _, channels) = tech_labels(&path, meta.as_ref(), lang);
         let window = self.window();
         let np = window.global::<NowPlaying>();
-        np.set_channels_text(SharedString::from(channels));
+        // Sin ficha (Biblioteca vaciada) el badge queda como estaba.
+        if meta.is_some() {
+            let (_, _, channels) = tech_labels(&path, meta.as_ref(), lang);
+            np.set_channels_text(SharedString::from(channels));
+        }
 
         // MPRIS solo cambia de idioma si el artista es desconocido.
         let artist = np.get_artist().to_string();

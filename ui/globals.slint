@@ -50,6 +50,9 @@ export global LibraryState {
     callback remove-root(int);
     // Raíz que espera confirmación para quitarse; -1 es ninguna.
     in-out property <int> confirm-index: -1;
+    // Vaciar la Biblioteca, con confirmación previa.
+    in-out property <bool> confirm-clear;
+    callback clear-library();
 }
 
 export global NowPlaying {

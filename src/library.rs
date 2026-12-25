@@ -368,6 +368,32 @@ impl LibraryController {
         Some(root)
     }
 
+    /// Vacía la Biblioteca entera. Devuelve si se pudo.
+    pub fn clear(self: &Rc<Self>) -> bool {
+        let Some(w) = self.window.upgrade() else { return false };
+        let state = w.global::<LibraryState>();
+        state.set_confirm_clear(false);
+        if state.get_scanning() {
+            return false;
+        }
+        let result = {
+            // Espera a una carga en curso, que todavía puede guardar miniaturas.
+            let _guard = self.load_lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.db.clear_library()
+        };
+        if let Err(e) = result {
+            eprintln!("AURUM biblioteca: no se pudo vaciar: {e}");
+            self.set_notices(vec![Notice::NotCleared]);
+            self.reload();
+            return false;
+        }
+        self.set_notices(Vec::new());
+        self.roots.borrow_mut().clear();
+        self.publish_roots();
+        self.reload();
+        true
+    }
+
     /// Carpeta del álbum, o None si el id no existe.
     pub fn album_folder(&self, id: i32) -> Option<PathBuf> {
         let index = usize::try_from(id).ok()?;
