@@ -46,7 +46,7 @@ fn english() -> Texts {
     Texts {
         settings_title: "Settings".into(),
         background_heading: "BACKGROUND".into(),
-        builtin_background: "Built-in mountain".into(),
+        builtin_background: "Built-in galleon".into(),
         background_hint: "JPG or WebP, around 1920 × 1080 works best. Larger images are scaled down automatically.".into(),
         choose_image: "Choose image…".into(),
         reset: "Reset".into(),
@@ -123,7 +123,7 @@ fn castellano() -> Texts {
     Texts {
         settings_title: "Configuración".into(),
         background_heading: "FONDO".into(),
-        builtin_background: "Montaña incluida".into(),
+        builtin_background: "Galeón incluido".into(),
         background_hint: "JPG o WebP; se recomienda un tamaño cercano a 1920 × 1080. Las imágenes más grandes se reducen automáticamente.".into(),
         choose_image: "Elegir imagen…".into(),
         reset: "Restablecer".into(),
