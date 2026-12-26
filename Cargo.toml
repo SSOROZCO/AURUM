@@ -33,3 +33,6 @@ souvlaki = { version = "0.8", default-features = false }
 
 [build-dependencies]
 slint-build = "1"
+
+[profile.release]
+strip = true
