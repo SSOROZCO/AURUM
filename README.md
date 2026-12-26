@@ -2,7 +2,7 @@
 
 A fast, lightweight, high-fidelity music player built with [Rust](https://www.rust-lang.org/) & [Slint](https://slint.dev/), optimized for old hardware.
 
-![AURUM playing DSD512](screenshot.avif)
+![AURUM library: 216 albums, one folder each](screenshot.avif)
 
 Fork of [slix-player](https://github.com/cetra3/slix-player) featuring a re-architected audio engine with on-the-fly DSD playback, zero-allocation waveform rendering, and click-free state transitions. Verified across Arch Linux, macOS, and Desert OS on resource-constrained hardware.
 
@@ -24,6 +24,8 @@ AURUM plays FLAC, MP3, M4A/ALAC, and DSD (DSF / DFF) through a single, self-cont
 - **Zero-Overhead Waveforms:** Deterministic peak generation with zero double-decoding and negligible CPU impact, delivering a consistent UI across all supported formats.
 - **Click-Free Transitions:** 30 ms fade-in and 50 ms fade-out envelopes prevent audio pops during automatic track changes.
 - **Built for Legacy Hardware:** Benchmarked on a 2012 Mac Mini. DSD128 playback dropped from ~31% of one core for decoding alone (previous engine) to ~14% total including UI with CRIBA, and the small track-start pop and occasional micro-freezes under load are gone.
+- **Watched Library Roots:** Add one or more root folders and AURUM indexes every album folder under them into a cover grid with format, sample rate, channels, and year. Roots are remembered by disk identity: unplug the drive and its albums stay listed as unavailable instead of being purged; plug it back in and they return. Rescan picks up new albums, and the whole index can be emptied from the folders panel without touching a single music file.
+- **Two Languages, Live:** The interface speaks English (London) and Castellano (Río de la Plata), switchable at any moment without restarting. Technical terms stay technical in both.
 - **Folder-Based Library & State Persistence:** One album per folder with expandable tracklists, embedded / local cover art resolution, synchronized lyrics display, and automatic session resume via [`fjall`](https://fjall-rs.github.io/).
 
 ---
@@ -67,7 +69,7 @@ cargo build --release
 
 ## Usage
 
-Launch AURUM and open a root music directory (<kbd>Ctrl</kbd>+<kbd>O</kbd>). The library scanner recursively indexes folders, extracts metadata and cover art (prioritizing embedded tags before falling back to local image files), and generates track waveforms automatically.
+Add your music folders from the gear panel in the Library view. AURUM scans each root recursively, one album per folder, extracts metadata and cover art (embedded tags first, local image files as fallback), and keeps the index in fjall, so later starts are instant. Open Folder (<kbd>Ctrl</kbd>+<kbd>O</kbd>) still plays any folder directly, library or not.
 
 ### Output Rate
 
