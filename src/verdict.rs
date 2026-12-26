@@ -253,10 +253,10 @@ pub fn assess(facts: &Facts) -> PathVerdict {
         push(Reason::DsdRateDegraded);
     }
     if let Some(fmt) = facts.written_format {
-        if let Some(container) = fmt.container_bits() {
-            if container < facts.source_bits {
+        if let Some(bits) = fmt.bits() {
+            if bits < facts.source_bits {
                 push(Reason::BitDepthTruncated);
-            } else if container > facts.source_bits {
+            } else if bits > facts.source_bits {
                 push(Reason::BitDepthPadded);
             }
         }
@@ -482,5 +482,16 @@ mod tests {
     fn severity_is_ordered() {
         assert!(Severity::NotBitPerfect > Severity::Degraded);
         assert!(Severity::Degraded > Severity::BitPerfect);
+    }
+
+    #[test]
+    fn lossy_pick_below_source_bits_is_red() {
+        let mut f = Facts::default();
+        f.source_bits = 24;
+        f.written_format = crate::probe::pick_pcm_format_lossy(&[SampleFormat::S16Le], 24);
+        assert_eq!(f.written_format, Some(SampleFormat::S16Le));
+        let v = assess(&f);
+        assert_eq!(v.severity(), Severity::NotBitPerfect);
+        assert!(v.reasons().contains(&Reason::BitDepthTruncated));
     }
 }

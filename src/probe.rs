@@ -13,6 +13,10 @@ use std::path::Path;
 
 pub const PROC_ASOUND: &str = "/proc/asound";
 
+pub const CANONICAL_RATES: [u32; 10] = [
+    44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000,
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SampleFormat {
     S16Le,
@@ -71,21 +75,20 @@ impl SampleFormat {
         )
     }
 
-    /// Bits significativos del formato. `None` en DSD y en los no numéricos.
+    /// Bits significativos que el formato transporta: 16, 24 o 32.
+    ///
+    /// Es el único dato que el veredicto compara contra los bits del archivo. No
+    /// dice nada sobre justificado ni sobre ancho de palabra: eso lo resuelve el
+    /// empaquetador.
+    ///
+    /// `S24_LE` lleva sus 24 bits en los tres bytes bajos de la palabra de 32 y
+    /// deja el byte alto sin usar. Por eso devuelve 24 y no 32, y un origen de 24
+    /// bits escrito ahí no es relleno. `S32_LE` es palabra completa de 32: un
+    /// origen de 24 escrito ahí va desplazado 8 bits a la izquierda y sí cuenta
+    /// como relleno, `BitDepthPadded`.
+    ///
+    /// `None` en DSD, cuyo ancho útil es un bit por muestra, y en `Unknown`.
     pub fn bits(self) -> Option<u32> {
-        match self {
-            Self::S16Le => Some(16),
-            Self::S24_3Le => Some(24),
-            Self::S24Le => Some(24),
-            Self::S32Le | Self::S32Be => Some(32),
-            _ => None,
-        }
-    }
-
-    /// Ancho de la palabra escrita en el dispositivo, en bits. `S24_LE` es
-    /// 24 significativos en 4 bytes justificados a la izquierda: cuenta 24,
-    /// no 32, así un origen de 24 bits no se marca como relleno.
-    pub fn container_bits(self) -> Option<u32> {
         match self {
             Self::S16Le => Some(16),
             Self::S24_3Le | Self::S24Le => Some(24),
@@ -105,17 +108,122 @@ impl SampleFormat {
     }
 }
 
-/// Primer formato que aguanta `bits` sin perder nada; si no hay, el
-/// contenedor más grande disponible (queda con relleno de ceros).
+/// Primer formato que aguanta `bits` sin truncar. `None` si ningún formato
+/// disponible alcanza.
 pub fn pick_pcm_format(available: &[SampleFormat], bits: u32) -> Option<SampleFormat> {
     let order: &[SampleFormat] = if bits <= 16 {
-        &[SampleFormat::S16Le, SampleFormat::S24_3Le, SampleFormat::S24Le, SampleFormat::S32Le]
+        &[
+            SampleFormat::S16Le,
+            SampleFormat::S24_3Le,
+            SampleFormat::S24Le,
+            SampleFormat::S32Le,
+            SampleFormat::S32Be,
+        ]
     } else if bits <= 24 {
-        &[SampleFormat::S24_3Le, SampleFormat::S24Le, SampleFormat::S32Le]
-    } else {
+        &[SampleFormat::S24_3Le, SampleFormat::S24Le, SampleFormat::S32Le, SampleFormat::S32Be]
+    } else if bits <= 32 {
         &[SampleFormat::S32Le, SampleFormat::S32Be]
+    } else {
+        &[]
     };
     order.iter().copied().find(|f| available.contains(f))
+}
+
+/// Elige el mejor contenedor disponible: sin pérdida si alguno alcanza,
+/// el más grande si ninguno alcanza. Es el descarte explícito.
+///
+/// Principio que gobierna la escalera de salida entera: AURUM nunca deja al
+/// usuario sin escuchar y nunca le miente sobre lo que está escuchando. Si el
+/// DAC no acepta DSD nativo ni DoP, CRIBA convierte a PCM y la pantalla lo
+/// dice. El usuario escucha su álbum igual, ve que está en PCM, investiga su
+/// DAC y entiende que el límite es el hardware, no el reproductor. Truncar es
+/// el último recurso antes del silencio, y el veredicto queda rojo y visible.
+///
+/// Por eso solo devuelve `None` si no hay ni un formato PCM disponible: prefiere
+/// perder bits antes que perder audio.
+pub fn pick_pcm_format_lossy(available: &[SampleFormat], bits: u32) -> Option<SampleFormat> {
+    pick_pcm_format(available, bits).or_else(|| {
+        // Respaldo, por ancho de palabra. Solo PCM.
+        [
+            SampleFormat::S32Le,
+            SampleFormat::S32Be,
+            SampleFormat::S24Le,
+            SampleFormat::S24_3Le,
+            SampleFormat::S16Le,
+        ]
+        .into_iter()
+        .find(|f| available.contains(f))
+    })
+}
+
+/// Tasas que un altset declara, tal como las imprime el kernel: lista
+/// discreta, rango continuo, o las dos cosas en la misma línea
+/// (`Rates: 44100, 48000, 8000 - 96000 (continuous)`).
+///
+/// `contains` es exacto y responde por el rango: no se expande nada acá,
+/// porque expandir inventa tasas que el dispositivo nunca anunció y borra las
+/// impares que sí acepta.
+///
+/// `candidates()` es la otra pregunta: la intersección del rango con
+/// `CANONICAL_RATES`, para que la escalera tenga algo que intentar. Lo que
+/// devuelve son **candidatas**, no tasas anunciadas, y así hay que leerlo en
+/// cada llamador.
+///
+/// Un rango continuo por sí solo nunca vuelve verde una ruta: la tasa
+/// negociada se sigue midiendo contra `Momentary freq` y comparando con la del
+/// archivo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rates {
+    pub discrete: Vec<u32>,
+    /// Piso y techo, ambos incluidos.
+    pub range: Option<(u32, u32)>,
+}
+
+impl Rates {
+    /// Lee lo que sigue a `Rates:`.
+    pub fn parse(raw: &str) -> Self {
+        let mut discrete = Vec::new();
+        let mut range = None;
+        for item in raw.split(',') {
+            if let Some((low, high)) = item.split_once('-') {
+                let low = low.trim().parse::<u32>().ok();
+                let high = high.split_whitespace().next().and_then(|h| h.parse::<u32>().ok());
+                if let (Some(low), Some(high)) = (low, high) {
+                    if low > 0 && low <= high {
+                        range = Some((low, high));
+                    }
+                }
+            } else if let Ok(rate) = item.trim().parse::<u32>() {
+                if rate > 0 {
+                    discrete.push(rate);
+                }
+            }
+        }
+        Self { discrete, range }
+    }
+
+    pub fn contains(&self, rate: u32) -> bool {
+        self.discrete.contains(&rate)
+            || self.range.is_some_and(|(low, high)| (low..=high).contains(&rate))
+    }
+
+    pub fn max(&self) -> Option<u32> {
+        self.discrete.iter().copied().chain(self.range.map(|(_, high)| high)).max()
+    }
+
+    pub fn is_continuous(&self) -> bool {
+        self.range.is_some()
+    }
+
+    pub fn candidates(&self) -> Vec<u32> {
+        let mut v = self.discrete.clone();
+        if let Some((low, high)) = self.range {
+            v.extend(CANONICAL_RATES.iter().copied().filter(|r| (low..=high).contains(r)));
+        }
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,16 +232,16 @@ pub struct Altset {
     pub playback: bool,
     pub format: SampleFormat,
     pub channels: u32,
-    pub rates: Vec<u32>,
+    pub rates: Rates,
 }
 
 impl Altset {
     pub fn supports(&self, rate: u32, format: SampleFormat) -> bool {
-        self.format == format && self.rates.contains(&rate)
+        self.format == format && self.rates.contains(rate)
     }
 
     pub fn max_rate(&self) -> Option<u32> {
-        self.rates.iter().copied().max()
+        self.rates.max()
     }
 }
 
@@ -160,7 +268,7 @@ impl Device {
         let mut v: Vec<u32> = self
             .playback_altsets()
             .filter(|a| a.format == format)
-            .flat_map(|a| a.rates.iter().copied())
+            .flat_map(|a| a.rates.candidates())
             .collect();
         v.sort_unstable();
         v.dedup();
@@ -174,7 +282,7 @@ impl Device {
     /// Tasa DSD nativa soportada (DSD64 = 2_822_400), si la hay.
     pub fn supports_dsd_rate(&self, dsd_rate: u32) -> bool {
         self.playback_altsets().any(|a| match a.format.dsd_divisor() {
-            Some(div) if div > 0 && dsd_rate % div == 0 => a.rates.contains(&(dsd_rate / div)),
+            Some(div) if div > 0 && dsd_rate % div == 0 => a.rates.contains(dsd_rate / div),
             _ => false,
         })
     }
@@ -204,25 +312,63 @@ impl Card {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status {
-    Closed,
-    Running,
+/// Estado de un subdispositivo abierto, como lo nombra el kernel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenState {
     Setup,
-    Unknown,
+    Prepared,
+    Running,
+    Paused,
+    Draining,
+    Xrun,
+    Suspended,
+    Disconnected,
+    Unknown(String),
 }
 
-pub fn parse_status(text: &str) -> Status {
-    let t = text.trim();
-    if t == "closed" {
-        Status::Closed
-    } else if t.contains("RUNNING") {
-        Status::Running
-    } else if t.contains("SETUP") {
-        Status::Setup
-    } else {
-        Status::Unknown
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Closed,
+    Open(OpenState),
+}
+
+impl Status {
+    pub fn is_free(&self) -> bool {
+        matches!(self, Self::Closed)
     }
+
+    /// Todo lo que no es `Closed`: lo que no entendemos cuenta como ocupado.
+    pub fn is_held(&self) -> bool {
+        !self.is_free()
+    }
+
+    pub fn is_flowing(&self) -> bool {
+        matches!(self, Self::Open(OpenState::Running))
+    }
+
+    pub fn is_dead(&self) -> bool {
+        matches!(self, Self::Open(OpenState::Disconnected))
+    }
+}
+
+/// Lee `.../status`. El estado está en la primera línea; las demás (dueño,
+/// punteros, demoras) no interesan acá.
+pub fn parse_status(text: &str) -> Status {
+    let line = text.lines().next().unwrap_or("").trim();
+    let state = line.strip_prefix("state:").unwrap_or(line).trim();
+    let open = match state {
+        "closed" => return Status::Closed,
+        "SETUP" => OpenState::Setup,
+        "PREPARED" => OpenState::Prepared,
+        "RUNNING" => OpenState::Running,
+        "PAUSED" => OpenState::Paused,
+        "DRAINING" => OpenState::Draining,
+        "XRUN" => OpenState::Xrun,
+        "SUSPENDED" => OpenState::Suspended,
+        "DISCONNECTED" => OpenState::Disconnected,
+        other => OpenState::Unknown(other.to_string()),
+    };
+    Status::Open(open)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -308,7 +454,7 @@ pub fn parse_stream(card: u32, device: u32, text: &str) -> Device {
                 playback,
                 format: SampleFormat::Unknown,
                 channels: 0,
-                rates: Vec::new(),
+                rates: Rates::parse(""),
             });
             continue;
         }
@@ -318,11 +464,7 @@ pub fn parse_stream(card: u32, device: u32, text: &str) -> Device {
         } else if let Some(rest) = trimmed.strip_prefix("Channels:") {
             alt.channels = rest.trim().parse().unwrap_or(0);
         } else if let Some(rest) = trimmed.strip_prefix("Rates:") {
-            alt.rates = rest
-                .split(',')
-                .filter_map(|r| r.trim().parse::<u32>().ok())
-                .filter(|r| *r > 0)
-                .collect();
+            alt.rates = Rates::parse(rest);
         }
     }
     if let Some(done) = current.take() {
@@ -421,6 +563,7 @@ pub fn read_momentary_freq_in(root: &Path, card: u32, device: u32) -> Option<f64
     parse_momentary_freq(&read_to_string(&path)?)
 }
 
+/// `None` si el archivo no se puede leer: es "sin información", no "libre".
 pub fn read_status_in(root: &Path, card: u32, device: u32) -> Option<Status> {
     let path = root.join(format!("card{card}/pcm{device}p/sub0/status"));
     Some(parse_status(&read_to_string(&path)?))
@@ -568,8 +711,7 @@ buffer_size: 16384
     #[test]
     fn s24_le_counts_24_not_32() {
         assert_eq!(SampleFormat::S24Le.bits(), Some(24));
-        assert_eq!(SampleFormat::S24Le.container_bits(), Some(24));
-        assert_eq!(SampleFormat::S32Le.container_bits(), Some(32));
+        assert_eq!(SampleFormat::S32Le.bits(), Some(32));
     }
 
     #[test]
@@ -603,9 +745,9 @@ buffer_size: 16384
     #[test]
     fn parses_status() {
         assert_eq!(parse_status("closed\n"), Status::Closed);
-        assert_eq!(parse_status("state: RUNNING\n"), Status::Running);
-        assert_eq!(parse_status("state: SETUP\n"), Status::Setup);
-        assert_eq!(parse_status("raro"), Status::Unknown);
+        assert_eq!(parse_status("state: RUNNING\n"), Status::Open(OpenState::Running));
+        assert_eq!(parse_status("state: SETUP\n"), Status::Open(OpenState::Setup));
+        assert_eq!(parse_status("raro"), Status::Open(OpenState::Unknown("raro".to_string())));
     }
 
     #[test]
@@ -630,5 +772,150 @@ buffer_size: 16384
             assert_eq!(SampleFormat::parse(f.as_str()), f);
         }
         assert_eq!(SampleFormat::parse("nonsense"), SampleFormat::Unknown);
+    }
+
+    fn continuous() -> Rates {
+        Rates::parse(" 8000 - 96000 (continuous)")
+    }
+
+    fn device_with(rates: Rates) -> Device {
+        let altset = Altset {
+            index: 1,
+            playback: true,
+            format: SampleFormat::DsdU32Be,
+            channels: 2,
+            rates,
+        };
+        Device { card: 1, device: 0, altsets: vec![altset] }
+    }
+
+    #[test]
+    fn continuous_rates_answer_by_range() {
+        let r = continuous();
+        assert!(r.contains(44_100) && r.contains(96_000));
+        assert!(!r.contains(176_400));
+        assert_eq!(r.max(), Some(96_000));
+        assert!(r.is_continuous());
+    }
+
+    #[test]
+    fn rates_for_lists_candidates_inside_range() {
+        let text = "Altset 1\nFormat: S32_LE\nRates: 8000 - 96000 (continuous)\n";
+        let rates = parse_stream(0, 0, text).rates_for(SampleFormat::S32Le);
+        assert!(rates.contains(&88_200) && rates.contains(&96_000));
+        assert!(!rates.contains(&176_400));
+    }
+
+    #[test]
+    fn mixed_line_keeps_list_and_range() {
+        let r = Rates::parse(" 44100, 48000, 8000 - 96000 (continuous)");
+        assert_eq!(r.discrete, vec![44_100, 48_000]);
+        assert_eq!(r.range, Some((8_000, 96_000)));
+        assert!(r.contains(44_100)); // por la lista
+        assert!(r.contains(11_025)); // solo por el rango
+        assert_eq!(r.candidates(), vec![44_100, 48_000, 88_200, 96_000]);
+    }
+
+    #[test]
+    fn dsd_rates_over_continuous_range() {
+        let dev = device_with(continuous());
+        assert!(dev.supports_dsd_rate(2_822_400));
+        assert!(!dev.supports_dsd_rate(11_289_600));
+    }
+
+    #[test]
+    fn empty_rates_are_harmless() {
+        let r = Rates::parse("");
+        assert!(!r.contains(44_100));
+        assert_eq!(r.max(), None);
+        assert!(!r.is_continuous());
+        assert!(r.candidates().is_empty());
+    }
+
+    #[test]
+    fn bits_per_format() {
+        use SampleFormat::*;
+        for (format, bits) in [(S16Le, 16), (S24_3Le, 24), (S24Le, 24), (S32Le, 32), (S32Be, 32)] {
+            assert_eq!(format.bits(), Some(bits), "{format:?}");
+        }
+        for format in [DsdU8, DsdU16Le, DsdU16Be, DsdU32Le, DsdU32Be, Unknown] {
+            assert_eq!(format.bits(), None, "{format:?}");
+        }
+    }
+
+    #[test]
+    fn lossy_pick_is_explicit() {
+        use SampleFormat::*;
+        assert_eq!(pick_pcm_format(&[S16Le], 32), None);
+        assert_eq!(pick_pcm_format_lossy(&[S16Le], 32), Some(S16Le));
+        assert_eq!(pick_pcm_format_lossy(&[], 24), None);
+        assert_eq!(pick_pcm_format_lossy(&[DsdU32Be, Special, Unknown], 24), None);
+        assert_eq!(pick_pcm_format_lossy(&[DsdU32Be, S32Be, S32Le], 24), Some(S32Le));
+    }
+
+    #[test]
+    fn every_state_parses_with_and_without_prefix() {
+        use OpenState::*;
+        assert_eq!(parse_status("closed\n"), Status::Closed);
+        assert_eq!(parse_status("state: closed\n"), Status::Closed);
+        for (word, state) in [
+            ("SETUP", Setup),
+            ("PREPARED", Prepared),
+            ("RUNNING", Running),
+            ("PAUSED", Paused),
+            ("DRAINING", Draining),
+            ("XRUN", Xrun),
+            ("SUSPENDED", Suspended),
+            ("DISCONNECTED", Disconnected),
+        ] {
+            let expected = Status::Open(state);
+            assert_eq!(parse_status(&format!("{word}\n")), expected);
+            assert_eq!(parse_status(&format!("state: {word}\n")), expected);
+        }
+        // El archivo real trae más líneas después del estado.
+        let real = "state: RUNNING\nowner_pid   : 1234\ntrigger_time: 1.5\n";
+        assert_eq!(parse_status(real), Status::Open(Running));
+    }
+
+    #[test]
+    fn free_held_flowing_and_dead() {
+        let closed = parse_status("closed\n");
+        assert!(closed.is_free() && !closed.is_held());
+        assert!(!closed.is_flowing() && !closed.is_dead());
+        for word in ["RUNNING", "PAUSED", "PREPARED", "SETUP", "DRAINING", "XRUN", "SUSPENDED"] {
+            let s = parse_status(word);
+            assert!(s.is_held() && !s.is_free() && !s.is_dead(), "{word}");
+            assert_eq!(s.is_flowing(), word == "RUNNING", "{word}");
+        }
+        let gone = parse_status("DISCONNECTED");
+        assert!(gone.is_held() && gone.is_dead() && !gone.is_flowing());
+        for raw in ["WEIRD", ""] {
+            let s = parse_status(raw);
+            assert_eq!(s, Status::Open(OpenState::Unknown(raw.to_string())));
+            assert!(s.is_held(), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn missing_status_file_is_no_information() {
+        let root = std::env::temp_dir().join("aurum-probe-no-existe");
+        assert_eq!(read_status_in(&root, 1, 0), None);
+    }
+
+    #[test]
+    fn lossy_pick_delegates_when_something_fits() {
+        use SampleFormat::*;
+        assert_eq!(pick_pcm_format_lossy(&[S16Le, S32Le], 16), Some(S16Le));
+        assert_eq!(pick_pcm_format_lossy(&[S16Le, S32Le], 24), Some(S32Le));
+        assert_eq!(pick_pcm_format_lossy(&[S16Le], 16), Some(S16Le));
+        assert_eq!(pick_pcm_format_lossy(&[Special, S16Le], 16), Some(S16Le));
+        assert_eq!(pick_pcm_format_lossy(&[], 16), None);
+    }
+
+    #[test]
+    fn lossy_pick_falls_back_by_word_width() {
+        use SampleFormat::*;
+        assert_eq!(pick_pcm_format_lossy(&[S16Le, S24Le], 32), Some(S24Le));
+        assert_eq!(pick_pcm_format_lossy(&[S24_3Le, S24Le], 32), Some(S24Le));
     }
 }
