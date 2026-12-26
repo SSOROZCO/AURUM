@@ -11,6 +11,9 @@ mod state;
 mod track_list;
 mod utils;
 mod waveform;
+mod probe;
+mod verdict;
+mod profile;
 
 use anyhow::Result;
 use app::App;
