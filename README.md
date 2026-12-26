@@ -26,7 +26,7 @@ AURUM plays FLAC, MP3, M4A/ALAC, and DSD (DSF / DFF) through a single, self-cont
 - **Built for Legacy Hardware:** Benchmarked on a 2012 Mac Mini. DSD128 playback dropped from ~31% of one core for decoding alone (previous engine) to ~14% total including UI with CRIBA, and the small track-start pop and occasional micro-freezes under load are gone.
 - **Watched Library Roots:** Add one or more root folders and AURUM indexes every album folder under them into a cover grid with format, sample rate, channels, and year. Roots are remembered by disk identity: unplug the drive and its albums stay listed as unavailable instead of being purged; plug it back in and they return. Rescan picks up new albums, and the whole index can be emptied from the folders panel without touching a single music file.
 - **Two Languages, Live:** The interface speaks English (London) and Castellano (Río de la Plata), switchable at any moment without restarting. Technical terms stay technical in both.
-- **Folder-Based Library & State Persistence:** One album per folder with expandable tracklists, embedded / local cover art resolution, synchronized lyrics display, and automatic session resume via [`fjall`](https://fjall-rs.github.io/).
+- **Lyrics & Session Resume:** Embedded lyrics shown in sync, and the session (folder, track, position, volume, shuffle, repeat) restored on startup via [`fjall`](https://fjall-rs.github.io/).
 
 ---
 
