@@ -105,7 +105,7 @@ pub struct Route {
 /// presente. El DSP no es parte del perfil: lo pone quien llama.
 pub fn route(store: &ProfileStore, entry: &Entry, dsp: DspState) -> Result<Route> {
     let output = &entry.output;
-    let (profile, identity) = store.load_for(&output.key, output.usbid.as_deref())?;
+    let (profile, identity) = store.load_for(&output.key)?;
     if identity != Identity::Unchanged {
         eprintln!("registry: {}: {identity:?}", output.key.as_str());
     }
@@ -160,19 +160,20 @@ mod tests {
         let path = std::env::temp_dir().join(format!("aurum-route-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         let store = ProfileStore::open(path.join("profiles.db")).unwrap();
-        let mut entry = r.find(&DeviceKey::new("Alpha"), 0).unwrap().clone();
+        let key = DeviceKey::new("Alpha").with_usbid(Some("2972:0035"));
+        let mut entry = r.find(&key, 0).unwrap().clone();
 
         let off = route(&store, &entry, DspState::default()).unwrap();
         assert!(!off.policy.exclusive);
         assert_eq!(off.node, entry.node);
-        let usbid = entry.output.usbid.as_deref();
-        store.set_exclusive(&entry.output.key, usbid, true).unwrap();
+        store.set_exclusive(&entry.output.key, true).unwrap();
         assert!(route(&store, &entry, DspState::default()).unwrap().policy.exclusive);
 
-        entry.output.usbid = Some("1111:2222".into());
+        // Otro DAC con el mismo id: su propio perfil, sin opt-in.
+        entry.output.key = key.with_usbid(Some("1111:2222"));
         let other = route(&store, &entry, DspState::default()).unwrap();
         assert!(!other.policy.exclusive);
-        assert!(matches!(other.identity, Identity::Mismatch { .. }));
+        assert_eq!(other.identity, Identity::Unchanged);
         drop(store);
         let _ = fs::remove_dir_all(&path);
     }

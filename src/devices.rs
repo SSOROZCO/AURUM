@@ -9,8 +9,8 @@ use crate::hal::{Caps, DevicePath, FormatRates, RateInterval, RateSet};
 use crate::probe::{Altset, Device, scan};
 use crate::profile::{DeviceKey, DeviceProfile, RateVerdict};
 
-/// Un PCM de reproducción. La clave del perfil es por tarjeta: los PCM de una
-/// misma tarjeta comparten perfil.
+/// Un PCM de reproducción. La clave del perfil es por tarjeta y `usbid`: los
+/// PCM de una misma tarjeta comparten perfil.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputDevice {
     pub key: DeviceKey,
@@ -66,7 +66,7 @@ pub fn enumerate(root: &Path) -> Vec<OutputDevice> {
         numbers.dedup();
         for device in numbers {
             out.push(OutputDevice {
-                key: DeviceKey::from_card(&card),
+                key: DeviceKey::from_card(&card).with_usbid(usbid.as_deref()),
                 card: card.index,
                 device,
                 card_name: card.name.clone(),
@@ -198,7 +198,7 @@ Capture:
     fn lists_playback_devices_with_the_profile_key() {
         let found = enumerate(&proc("list"));
         let keys: Vec<&str> = found.iter().map(|d| d.key.as_str()).collect();
-        assert_eq!(keys, ["CARD=PCH", "CARD=Alpha", "CARD=Beta"]);
+        assert_eq!(keys, ["CARD=PCH", "CARD=Alpha+2972:0035", "CARD=Beta"]);
         assert_eq!(found[1].path.0, "hw:CARD=Alpha,DEV=0");
     }
 

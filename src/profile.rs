@@ -3,7 +3,8 @@
 //! veredicto por tasa se aprende y se guarda, con override manual.
 //!
 //! La clave guarda el id exacto de `/proc/asound/cards`, sin normalizar: si
-//! ALSA lo conoce como `Q1`, la clave es `CARD=Q1`. Los ids con espacios
+//! ALSA lo conoce como `Q1`, la clave es `CARD=Q1`, más `+<usbid>` si es un
+//! dispositivo USB (`CARD=Q1+2972:0035`). Los ids con espacios
 //! necesitan comillas al construir el nombre de PCM, no acá.
 //!
 //! Base de datos propia en `aurum/profiles.db` para no tocar `db.rs` ni el
@@ -21,8 +22,9 @@ use std::path::Path;
 const BINCODE_CONFIG: bincode::config::Configuration<bincode::config::LittleEndian, bincode::config::Varint> =
     bincode::config::standard();
 
-/// Clave canónica de dispositivo: `CARD=<id exacto>`. Estable frente a
-/// reordenamientos de índice, que cambian al enchufar y desenchufar.
+/// Clave canónica de dispositivo: `CARD=<id exacto>+<usbid>`, o `CARD=<id
+/// exacto>` si no hay `usbid`. Estable frente a reordenamientos de índice, que
+/// cambian al enchufar y desenchufar.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DeviceKey(String);
 
@@ -35,12 +37,35 @@ impl DeviceKey {
         Self::new(&card.id)
     }
 
+    /// La misma tarjeta, atada a este `usbid`. Con `None`, solo el id.
+    pub fn with_usbid(&self, usbid: Option<&str>) -> Self {
+        let base = format!("CARD={}", self.card_id());
+        match usbid {
+            Some(usbid) => Self(format!("{base}+{usbid}")),
+            None => Self(base),
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     pub fn card_id(&self) -> &str {
-        self.0.strip_prefix("CARD=").unwrap_or(&self.0)
+        let rest = self.0.strip_prefix("CARD=").unwrap_or(&self.0);
+        self.split_usbid().map_or(rest, |(id, _)| id)
+    }
+
+    pub fn usbid(&self) -> Option<&str> {
+        self.split_usbid().map(|(_, usbid)| usbid)
+    }
+
+    /// Solo cuenta como `usbid` un sufijo `+vvvv:pppp`.
+    fn split_usbid(&self) -> Option<(&str, &str)> {
+        let rest = self.0.strip_prefix("CARD=").unwrap_or(&self.0);
+        let (id, usbid) = rest.rsplit_once('+')?;
+        let hex = |p: &str| p.len() == 4 && p.chars().all(|c| c.is_ascii_hexdigit());
+        let (vendor, product) = usbid.split_once(':')?;
+        (hex(vendor) && hex(product)).then_some((id, usbid))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -97,16 +122,14 @@ pub struct DeviceProfile {
     pub usbid: Option<String>,
 }
 
-/// Qué pasó al comparar el `usbid` presente con el guardado.
+/// Qué pasó con el `usbid` al cargar el perfil.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Identity {
-    /// Coincide, o no hay nada que comparar.
+    /// No hay nada que avisar.
     Unchanged,
-    /// El registro no tenía `usbid` y se le puso el presente.
+    /// Un registro viejo sin `usbid` pasó a ser de este dispositivo.
     Adopted(String),
-    /// Es otro dispositivo: exclusivo apagado y guardado así.
-    Mismatch { stored: String, present: String },
-    /// Hay uno guardado y ahora no se puede leer: sin exclusivo esta vez.
+    /// El registro tiene uno y ahora no se puede leer: sin exclusivo esta vez.
     Unverified { stored: String },
 }
 
@@ -195,10 +218,43 @@ impl ProfileStore {
     }
 
     pub fn get(&self, key: &DeviceKey) -> Result<Option<DeviceProfile>> {
+        self.migrate(key)?;
+        self.read(key)
+    }
+
+    fn read(&self, key: &DeviceKey) -> Result<Option<DeviceProfile>> {
         let Some(value) = self.profiles.get(key.as_str().as_bytes())? else {
             return Ok(None);
         };
         Ok(Some(decode(&value)?))
+    }
+
+    /// Pasa el registro viejo `CARD=<id>` a la clave con `usbid` de su dueño:
+    /// el guardado o, si no tiene, el que se está pidiendo. No pisa un registro
+    /// que ya esté en la clave nueva. Dice si este dispositivo adoptó uno sin
+    /// `usbid`.
+    fn migrate(&self, key: &DeviceKey) -> Result<bool> {
+        let Some(present) = key.usbid() else {
+            return Ok(false);
+        };
+        let old_key = DeviceKey::new(key.card_id());
+        let Some(mut profile) = self.read(&old_key)? else {
+            return Ok(false);
+        };
+        let adopted = profile.usbid.is_none();
+        let owner = profile.usbid.clone().unwrap_or_else(|| present.to_string());
+        let new_key = old_key.with_usbid(Some(&owner));
+        // Un `usbid` guardado que no tiene forma de tal no da clave nueva.
+        if new_key.usbid().is_none() || self.read(&new_key)?.is_some() {
+            return Ok(false);
+        }
+        profile.usbid = Some(owner);
+        // En un solo lote: o se mueve entero o queda como estaba.
+        let mut batch = self.db.batch().durability(Some(PersistMode::SyncAll));
+        batch.insert(&self.profiles, new_key.as_str().as_bytes(), encode(&profile)?);
+        batch.remove(&self.profiles, old_key.as_str().as_bytes());
+        batch.commit()?;
+        Ok(adopted && new_key == *key)
     }
 
     /// Perfil vacío si no existe; nunca falla por ausencia.
@@ -206,9 +262,13 @@ impl ProfileStore {
         Ok(self.get(key)?.unwrap_or_default())
     }
 
+    /// En una clave con `usbid`, el del registro es siempre el de la clave.
     pub fn put(&self, key: &DeviceKey, profile: &DeviceProfile) -> Result<()> {
-        let bytes = bincode::serde::encode_to_vec(profile, BINCODE_CONFIG)?;
-        self.profiles.insert(key.as_str().as_bytes(), bytes)?;
+        let mut profile = profile.clone();
+        if let Some(usbid) = key.usbid() {
+            profile.usbid = Some(usbid.to_string());
+        }
+        self.profiles.insert(key.as_str().as_bytes(), encode(&profile)?)?;
         Ok(())
     }
 
@@ -226,13 +286,13 @@ impl ProfileStore {
         self.put(key, &profile)
     }
 
-    /// Persiste en el momento: el opt-in no espera al cierre. Encender lo ata
-    /// al `usbid` presente.
-    pub fn set_exclusive(&self, key: &DeviceKey, usbid: Option<&str>, on: bool) -> Result<()> {
+    /// Persiste en el momento: el opt-in no espera al cierre.
+    pub fn set_exclusive(&self, key: &DeviceKey, on: bool) -> Result<()> {
         let mut profile = self.get_or_default(key)?;
         profile.exclusive = on;
-        if on {
-            profile.usbid = usbid.map(str::to_string);
+        // Sin `usbid` legible, encenderlo desata el registro del que tuviera.
+        if on && key.usbid().is_none() {
+            profile.usbid = None;
         }
         self.save_now(key, &mut profile)
     }
@@ -243,29 +303,16 @@ impl ProfileStore {
         self.persist()
     }
 
-    /// El perfil como vale para el dispositivo presente. No crea registros.
-    pub fn load_for(
-        &self,
-        key: &DeviceKey,
-        present: Option<&str>,
-    ) -> Result<(DeviceProfile, Identity)> {
-        let Some(mut profile) = self.get(key)? else {
+    /// El perfil como vale para el dispositivo de la clave. No crea registros:
+    /// a lo sumo mueve el viejo.
+    pub fn load_for(&self, key: &DeviceKey) -> Result<(DeviceProfile, Identity)> {
+        let adopted = self.migrate(key)?;
+        let Some(mut profile) = self.read(key)? else {
             return Ok((DeviceProfile::default(), Identity::Unchanged));
         };
-        let identity = match (profile.usbid.clone(), present) {
-            (None, Some(now)) => {
-                profile.usbid = Some(now.to_string());
-                self.save_now(key, &mut profile)?;
-                Identity::Adopted(now.to_string())
-            }
-            (Some(stored), Some(now)) if stored != now => {
-                if profile.exclusive {
-                    profile.exclusive = false;
-                    self.save_now(key, &mut profile)?;
-                }
-                Identity::Mismatch { stored, present: now.to_string() }
-            }
-            (Some(stored), None) => {
+        let identity = match (key.usbid(), profile.usbid.clone()) {
+            (Some(present), _) if adopted => Identity::Adopted(present.to_string()),
+            (None, Some(stored)) => {
                 // Solo en memoria: no poder leerlo no prueba que sea otro.
                 profile.exclusive = false;
                 Identity::Unverified { stored }
@@ -293,6 +340,10 @@ impl ProfileStore {
         self.db.persist(PersistMode::SyncAll)?;
         Ok(())
     }
+}
+
+fn encode(profile: &DeviceProfile) -> Result<Vec<u8>> {
+    Ok(bincode::serde::encode_to_vec(profile, BINCODE_CONFIG)?)
 }
 
 fn now_secs() -> i64 {
@@ -417,7 +468,7 @@ mod tests {
         {
             let s = store(&dir);
             assert!(!s.get_or_default(&q1).unwrap().exclusive);
-            s.set_exclusive(&q1, None, true).unwrap();
+            s.set_exclusive(&q1, true).unwrap();
             s.persist().unwrap();
         }
         let s = store(&dir);
@@ -455,7 +506,7 @@ mod tests {
         s.profiles.insert(key.as_str().as_bytes(), bytes).unwrap();
         assert!(!s.get_or_default(&key).unwrap().exclusive);
         for on in [true, false, true] {
-            s.set_exclusive(&key, None, on).unwrap();
+            s.set_exclusive(&key, on).unwrap();
             assert_eq!(s.get_or_default(&key).unwrap().exclusive, on);
         }
         drop(s);
@@ -464,54 +515,148 @@ mod tests {
         assert_eq!(profile.native_verdict(2_822_400), RateVerdict::Degraded);
     }
 
-    #[test]
-    fn an_old_record_adopts_the_present_usbid() {
-        let dir = TempDir::new("profile-adopt");
-        let key = DeviceKey::new("Q1");
-        {
-            let s = store(&dir);
-            let old = ProfileV2 {
-                dsd_native: BTreeMap::new(),
-                dop: BTreeMap::new(),
-                notes: "viejo".into(),
-                updated_at: 7,
-                exclusive: true,
-            };
-            let bytes = bincode::serde::encode_to_vec(&old, BINCODE_CONFIG).unwrap();
-            s.profiles.insert(key.as_str().as_bytes(), bytes).unwrap();
-            let (profile, identity) = s.load_for(&key, Some("2972:0035")).unwrap();
-            assert!(profile.exclusive);
-            assert_eq!(identity, Identity::Adopted("2972:0035".into()));
-            let again = s.load_for(&key, Some("2972:0035")).unwrap().1;
-            assert_eq!(again, Identity::Unchanged);
-        }
-        let profile = store(&dir).get_or_default(&key).unwrap();
-        assert_eq!(profile.usbid.as_deref(), Some("2972:0035"));
-        assert_eq!(profile.notes, "viejo");
+    /// Escribe un registro anterior al `usbid`, tal como quedó en disco.
+    fn old_record(s: &ProfileStore, key: &DeviceKey) {
+        let old = ProfileV2 {
+            dsd_native: BTreeMap::from([(2_822_400, RateVerdict::Degraded)]),
+            dop: BTreeMap::new(),
+            notes: "viejo".into(),
+            updated_at: 7,
+            exclusive: true,
+        };
+        let bytes = bincode::serde::encode_to_vec(&old, BINCODE_CONFIG).unwrap();
+        s.profiles.insert(key.as_str().as_bytes(), bytes).unwrap();
+    }
+
+    /// Un registro `CARD=<id>` que ya tiene `usbid`.
+    fn old_record_with_usbid(s: &ProfileStore, key: &DeviceKey, usbid: &str) {
+        let mut profile = DeviceProfile {
+            notes: "con dueño".into(),
+            updated_at: 9,
+            exclusive: true,
+            usbid: Some(usbid.into()),
+            ..Default::default()
+        };
+        profile.dop.insert(5_644_800, RateVerdict::Clean);
+        s.put(key, &profile).unwrap();
     }
 
     #[test]
-    fn another_usbid_turns_exclusive_off_and_keeps_the_rest() {
-        let dir = TempDir::new("profile-mismatch");
+    fn the_key_carries_the_usbid() {
+        let base = DeviceKey::new("Q1");
+        let bound = base.with_usbid(Some("2972:0035"));
+        assert_eq!(bound.as_str(), "CARD=Q1+2972:0035");
+        assert_eq!((bound.card_id(), bound.usbid()), ("Q1", Some("2972:0035")));
+        assert_eq!(bound.with_usbid(None), base);
+        assert_eq!(base.usbid(), None);
+        // Un `+` que no introduce un usbid es parte del id.
+        let plus = DeviceKey::new("A+B");
+        assert_eq!((plus.card_id(), plus.usbid()), ("A+B", None));
+    }
+
+    #[test]
+    fn an_old_record_adopts_the_present_usbid() {
+        let dir = TempDir::new("profile-adopt");
+        let base = DeviceKey::new("Q1");
+        let key = base.with_usbid(Some("2972:0035"));
+        {
+            let s = store(&dir);
+            old_record(&s, &base);
+            let (profile, identity) = s.load_for(&key).unwrap();
+            assert!(profile.exclusive);
+            assert_eq!(identity, Identity::Adopted("2972:0035".into()));
+            assert_eq!(s.load_for(&key).unwrap().1, Identity::Unchanged);
+        }
         let s = store(&dir);
-        let key = DeviceKey::new("Audio");
-        s.set_native_verdict(&key, 2_822_400, RateVerdict::Degraded).unwrap();
-        s.set_exclusive(&key, Some("1111:0001"), true).unwrap();
-        let (profile, identity) = s.load_for(&key, Some("2222:0002")).unwrap();
-        assert!(!profile.exclusive);
-        assert_eq!(
-            identity,
-            Identity::Mismatch { stored: "1111:0001".into(), present: "2222:0002".into() }
-        );
-        let saved = s.get_or_default(&key).unwrap();
-        assert!(!saved.exclusive);
-        assert_eq!(saved.usbid.as_deref(), Some("1111:0001"));
-        assert_eq!(saved.native_verdict(2_822_400), RateVerdict::Degraded);
-        // Un opt-in nuevo lo ata al dispositivo presente.
-        s.set_exclusive(&key, Some("2222:0002"), true).unwrap();
-        let (profile, identity) = s.load_for(&key, Some("2222:0002")).unwrap();
-        assert!(profile.exclusive);
+        assert_eq!(s.list_keys().unwrap(), [key.clone()]);
+        let profile = s.get_or_default(&key).unwrap();
+        assert_eq!(profile.usbid.as_deref(), Some("2972:0035"));
+        assert_eq!((profile.notes.as_str(), profile.updated_at), ("viejo", 7));
+        assert_eq!(profile.native_verdict(2_822_400), RateVerdict::Degraded);
+    }
+
+    #[test]
+    fn an_old_record_with_usbid_moves_whole_to_the_new_key() {
+        let dir = TempDir::new("profile-move");
+        let base = DeviceKey::new("Q1");
+        let key = base.with_usbid(Some("2972:0035"));
+        let before;
+        {
+            let s = store(&dir);
+            old_record_with_usbid(&s, &base, "2972:0035");
+            before = s.read(&base).unwrap().unwrap();
+            let (profile, identity) = s.load_for(&key).unwrap();
+            assert_eq!((profile, identity), (before.clone(), Identity::Unchanged));
+        }
+        let s = store(&dir);
+        assert_eq!(s.list_keys().unwrap(), [key.clone()]);
+        assert_eq!(s.read(&key).unwrap(), Some(before));
+    }
+
+    #[test]
+    fn an_old_record_of_another_dac_moves_to_its_own_key() {
+        let dir = TempDir::new("profile-other-owner");
+        let s = store(&dir);
+        let base = DeviceKey::new("Audio");
+        old_record_with_usbid(&s, &base, "1111:0001");
+        let present = base.with_usbid(Some("2222:0002"));
+        let owner = base.with_usbid(Some("1111:0001"));
+        let (profile, identity) = s.load_for(&present).unwrap();
+        assert_eq!((profile, identity), (DeviceProfile::default(), Identity::Unchanged));
+        assert_eq!(s.list_keys().unwrap(), [owner.clone()]);
+        assert!(s.get_or_default(&owner).unwrap().exclusive);
+    }
+
+    #[test]
+    fn migration_does_not_overwrite_the_new_key() {
+        let dir = TempDir::new("profile-no-overwrite");
+        let s = store(&dir);
+        let base = DeviceKey::new("Q1");
+        let key = base.with_usbid(Some("2972:0035"));
+        s.set_native_verdict(&key, 2_822_400, RateVerdict::Clean).unwrap();
+        old_record(&s, &base);
+        let (profile, identity) = s.load_for(&key).unwrap();
         assert_eq!(identity, Identity::Unchanged);
+        assert!(!profile.exclusive);
+        assert_eq!(profile.native_verdict(2_822_400), RateVerdict::Clean);
+        // El viejo queda donde estaba, intacto.
+        assert_eq!(s.read(&base).unwrap().unwrap().notes, "viejo");
+    }
+
+    #[test]
+    fn writing_before_loading_migrates_first() {
+        let dir = TempDir::new("profile-write-first");
+        let s = store(&dir);
+        let base = DeviceKey::new("Q1");
+        let key = base.with_usbid(Some("2972:0035"));
+        old_record(&s, &base);
+        s.set_dop_verdict(&key, 5_644_800, RateVerdict::Clean).unwrap();
+        let profile = s.get_or_default(&key).unwrap();
+        assert_eq!(profile.notes, "viejo");
+        assert!(profile.exclusive);
+        assert_eq!(profile.native_verdict(2_822_400), RateVerdict::Degraded);
+        assert_eq!(s.list_keys().unwrap(), [key]);
+    }
+
+    #[test]
+    fn same_id_with_another_usbid_is_another_profile() {
+        let dir = TempDir::new("profile-independent");
+        let s = store(&dir);
+        let base = DeviceKey::new("Audio");
+        let one = base.with_usbid(Some("1111:0001"));
+        let two = base.with_usbid(Some("2222:0002"));
+        s.set_native_verdict(&one, 2_822_400, RateVerdict::Degraded).unwrap();
+        s.set_exclusive(&one, true).unwrap();
+        let (profile, _) = s.load_for(&two).unwrap();
+        assert_eq!(profile, DeviceProfile::default());
+        s.set_exclusive(&two, true).unwrap();
+        s.set_exclusive(&two, false).unwrap();
+        let first = s.load_for(&one).unwrap().0;
+        assert!(first.exclusive);
+        assert_eq!(first.native_verdict(2_822_400), RateVerdict::Degraded);
+        let second = s.load_for(&two).unwrap().0;
+        assert!(!second.exclusive);
+        assert_eq!(second.native_verdict(2_822_400), RateVerdict::Untested);
     }
 
     #[test]
@@ -520,14 +665,15 @@ mod tests {
         let s = store(&dir);
         // Como la PCH: nunca hubo y no cambia nada.
         let pch = DeviceKey::new("PCH");
-        s.set_exclusive(&pch, None, true).unwrap();
-        let (profile, identity) = s.load_for(&pch, None).unwrap();
+        s.set_exclusive(&pch, true).unwrap();
+        let (profile, identity) = s.load_for(&pch).unwrap();
         assert!(profile.exclusive);
         assert_eq!(identity, Identity::Unchanged);
-        // Había uno y no se lee: no se concede, y lo guardado queda.
+        // Un registro sin migrar que tiene dueño y ahora no se lee: no se
+        // concede, y lo guardado queda.
         let q1 = DeviceKey::new("Q1");
-        s.set_exclusive(&q1, Some("2972:0035"), true).unwrap();
-        let (profile, identity) = s.load_for(&q1, None).unwrap();
+        old_record_with_usbid(&s, &q1, "2972:0035");
+        let (profile, identity) = s.load_for(&q1).unwrap();
         assert!(!profile.exclusive);
         assert_eq!(identity, Identity::Unverified { stored: "2972:0035".into() });
         assert!(s.get_or_default(&q1).unwrap().exclusive);

@@ -104,8 +104,9 @@ pub fn ladder(intent: &Intent, caps: &Caps, policy: &Policy, device: &DevicePath
         if let Some(format) = pick_pcm_format(&at_file, bits) {
             out.push(exclusive(RungId::Exact, intent.file_rate, format, None));
         }
-        // Solo se remuestrea si el DAC no tiene la tasa del archivo.
-        if at_file.is_empty() {
+        // Se remuestrea solo si ningún formato sin pérdida llega a la tasa del
+        // archivo: antes que truncar, remuestrear.
+        if pick_pcm_format(&at_file, bits).is_none() {
             if let Some(rate) = resample_rate(caps, intent.file_rate, bits) {
                 if let Some(format) = lossless_at(caps, rate, bits) {
                     out.push(exclusive(RungId::Resampled, rate, format, Some(Resampler::Brugv)));
@@ -244,6 +245,20 @@ mod tests {
         assert_eq!(
             steps(&intent(192_000, 24), &c),
             [(Exact, 192_000, S32Le), (Truncated, 192_000, S16Le), (Shared, 192_000, S24_3Le)]
+        );
+    }
+
+    #[test]
+    fn resampling_goes_before_truncating() {
+        let mut c = caps(&[], &[]);
+        c.formats = vec![upto(S16Le, 192_000), upto(S32Le, 96_000)];
+        assert_eq!(
+            steps(&intent(192_000, 24), &c),
+            [
+                (Resampled, 96_000, S32Le),
+                (Truncated, 192_000, S16Le),
+                (Shared, 192_000, S24_3Le)
+            ]
         );
     }
 
