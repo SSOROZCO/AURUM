@@ -109,6 +109,15 @@ mod linux {
         fn drain(&mut self) -> Result<(), SinkError> {
             self.inner.drain()
         }
+        fn flush(&mut self) -> Result<(), SinkError> {
+            let started = Instant::now();
+            let result = self.inner.flush();
+            println!("  flush: {result:?} en {:.3} ms", millis(started.elapsed()));
+            result
+        }
+        fn pending_frames(&mut self) -> Option<u64> {
+            self.inner.pending_frames()
+        }
         fn stop(&mut self) {
             self.inner.stop()
         }
@@ -148,6 +157,12 @@ mod linux {
         }
         fn drain(&mut self) -> Result<(), SinkError> {
             self.0.drain()
+        }
+        fn flush(&mut self) -> Result<(), SinkError> {
+            self.0.flush()
+        }
+        fn pending_frames(&mut self) -> Option<u64> {
+            self.0.pending_frames()
         }
         fn stop(&mut self) {
             self.0.stop()
@@ -302,7 +317,21 @@ mod linux {
         }
         tone(&mut engine, &seen, &mut frame, 1);
 
-        println!("\n== 4. stop y play inmediato ==");
+        println!("\n== 4. flush sin reabrir, 1 s más ==");
+        let before = seen.lock().unwrap().prepares.len();
+        println!("pendientes antes: {:?}", engine.pending_frames());
+        let flushed = engine.flush();
+        println!("flush del motor: {flushed:?}");
+        println!("pendientes después: {:?}", engine.pending_frames());
+        tone(&mut engine, &seen, &mut frame, 1);
+        let extra = seen.lock().unwrap().prepares.len() - before;
+        println!("prepare llamados por el flush: {extra}");
+        match engine.drain() {
+            Ok(()) => println!("drain: ok, pendientes {:?}", engine.pending_frames()),
+            Err(e) => println!("drain: {e:?}"),
+        }
+
+        println!("\n== 5. stop y play inmediato ==");
         let before = seen.lock().unwrap().prepares.len();
         let started = Instant::now();
         engine.stop();
@@ -326,7 +355,7 @@ mod linux {
         }
         print_verdict("segundo play", &engine, &v);
 
-        println!("\n== 5. stop final ==");
+        println!("\n== 6. stop final ==");
         let started = Instant::now();
         engine.stop();
         println!("stop volvió en {:.3} ms", millis(started.elapsed()));

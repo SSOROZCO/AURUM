@@ -12,7 +12,8 @@ use alsa::pcm::{Access, HwParams, PCM, State};
 use alsa::{Direction, ValueOr};
 
 use crate::alsa_sink::{
-    BUFFER, CLOSE_WAIT_LIMIT, PERIOD, Stage, alsa_format, closer, drain_pcm, failed, not_open,
+    BUFFER, CLOSE_WAIT_LIMIT, PERIOD, Stage, alsa_format, closer, drain_pcm, failed, flush_pcm,
+    not_open, pending_pcm,
     release, sample_bytes, sample_format, write_frames,
 };
 use crate::hal::{
@@ -362,6 +363,18 @@ impl PcmSink for ServerSink {
         drain_pcm(&open.pcm, open.rate)
     }
 
+    /// Si el plug no admite el rewind se declara; el motor reabre.
+    fn flush(&mut self) -> Result<(), SinkError> {
+        let open = self.open.as_ref().ok_or_else(|| not_open("flush"))?;
+        flush_pcm(&open.pcm).inspect_err(|e| {
+            eprintln!("server_sink: el plug no pudo descartar la cola: {e:?}");
+        })
+    }
+
+    fn pending_frames(&mut self) -> Option<u64> {
+        pending_pcm(&self.open.as_ref()?.pcm)
+    }
+
     fn stop(&mut self) {
         self.close();
     }
@@ -452,6 +465,19 @@ mod tests {
     #[test]
     fn default_is_never_used() {
         assert_eq!(SERVER_PCMS, ["pipewire", "plug:pipewire"]);
+    }
+
+    #[test]
+    fn null_flushes_without_closing() {
+        let mut sink = null();
+        sink.prepare(&attempt(Target::Server)).unwrap();
+        sink.write(&SampleBlock::S32(&[0; 4])).unwrap();
+        sink.flush().unwrap();
+        assert!(sink.open.is_some());
+        assert_eq!(sink.write(&SampleBlock::S32(&[0; 4])).unwrap().samples, 4);
+        sink.stop();
+        assert!(sink.flush().is_err());
+        assert_eq!(sink.pending_frames(), None);
     }
 
     #[test]

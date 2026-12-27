@@ -316,6 +316,26 @@ pub fn drain_pcm(pcm: &PCM, rate: u32) -> Result<(), SinkError> {
     Ok(())
 }
 
+/// Descarta lo encolado y deja el mismo PCM listo para escribir. Los
+/// parámetros de hardware y el umbral de arranque se conservan.
+pub fn flush_pcm(pcm: &PCM) -> Result<(), SinkError> {
+    pcm.drop()
+        .and_then(|()| pcm.prepare())
+        .map_err(|e| failed(Stage::Control, e))
+}
+
+/// Cuadros que faltan sonar según ALSA. Por un plug incluye su latencia.
+pub fn pending_pcm(pcm: &PCM) -> Option<u64> {
+    match pcm.state() {
+        State::Prepared | State::Running | State::Paused | State::Draining => {
+            pcm.delay().ok().map(|frames| frames.max(0) as u64)
+        }
+        // Drenado o cortado: no queda nada por sonar.
+        State::Setup | State::XRun => Some(0),
+        _ => None,
+    }
+}
+
 /// El PCM abierto y lo que se pidió.
 struct Open {
     pcm: PCM,
@@ -542,6 +562,15 @@ impl PcmSink for AlsaSink {
         self.resume()?;
         let open = self.open.as_ref().ok_or_else(|| not_open("drain"))?;
         drain_pcm(&open.pcm, open.rate).map_err(|e| self.lose_if_gone(e))
+    }
+
+    fn flush(&mut self) -> Result<(), SinkError> {
+        let open = self.open.as_ref().ok_or_else(|| not_open("flush"))?;
+        flush_pcm(&open.pcm).map_err(|e| self.lose_if_gone(e))
+    }
+
+    fn pending_frames(&mut self) -> Option<u64> {
+        pending_pcm(&self.open.as_ref()?.pcm)
     }
 
     /// Vuelve al instante: el `close` lo hace el hilo cerrador. Sin `drain`.
@@ -771,5 +800,23 @@ mod tests {
         sink.stop();
         assert!(sink.open.is_none());
         sink.prepare(&attempt("null", SampleFormat::S32Le)).unwrap();
+    }
+
+    #[test]
+    fn null_flushes_on_the_same_pcm_and_writes_again() {
+        let (mut sink, _) = null(SampleFormat::S32Le);
+        sink.write(&SampleBlock::S32(&[0, 0])).unwrap();
+        sink.flush().unwrap();
+        sink.write(&SampleBlock::S32(&[0, 0])).unwrap();
+        // También revive un PCM drenado, y conserva la pausa.
+        sink.drain().unwrap();
+        sink.pause().unwrap();
+        sink.flush().unwrap();
+        assert!(sink.write(&SampleBlock::S32(&[0, 0])).is_err());
+        sink.resume().unwrap();
+        sink.write(&SampleBlock::S32(&[0, 0])).unwrap();
+        assert!(sink.pending_frames().is_some());
+        sink.stop();
+        assert!(sink.flush().is_err());
     }
 }

@@ -54,6 +54,15 @@ impl Witness {
 
 type Clock = Box<dyn Fn() -> Instant + Send>;
 
+/// Cómo se descartó la cola.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flushed {
+    /// Sobre el PCM abierto.
+    Kept,
+    /// No se pudo y hubo que reabrir; va el motivo.
+    Reopened(SinkError),
+}
+
 /// La ruta viva.
 struct Active {
     attempt: Attempt,
@@ -65,6 +74,8 @@ struct Active {
     paused: bool,
     witness: Witness,
     through_float: bool,
+    /// Cortes de antes de una reapertura: `prepare` pone el del sink en cero.
+    carried_xruns: u64,
 }
 
 pub struct Engine {
@@ -153,6 +164,7 @@ impl Engine {
                         paused: false,
                         witness: Witness::default(),
                         through_float: false,
+                        carried_xruns: 0,
                     });
                     break;
                 }
@@ -220,7 +232,7 @@ impl Engine {
             eq_bands: dsp.eq_bands,
             rate_degraded: false,
             rate_unstable: false,
-            xruns: sink.xruns(),
+            xruns: active.carried_xruns + sink.xruns(),
             lossy_codec: active.intent.lossy,
             failures: self.failures.clone(),
             witness_lost: active.witness.lost,
@@ -272,14 +284,85 @@ impl Engine {
         }
     }
 
-    /// Si el dispositivo se fue ya no hay ruta viva: queda el fallo.
+    /// Para el seek: descarta lo encolado sin soltar el dispositivo. Quien
+    /// llama reposiciona su fuente y sigue escribiendo.
+    ///
+    /// Si el PCM no lo admite se reabre el mismo intento. Si tampoco abre,
+    /// la ruta muere, el fallo queda en el historial y vuelve el error.
+    pub fn flush(&mut self) -> Result<Flushed, SinkError> {
+        let active = self.active.as_mut().ok_or_else(no_route)?;
+        let (sink, server) = match active.attempt.target {
+            Target::Exclusive(_) => (&mut self.exclusive, false),
+            Target::Server => (&mut self.server, true),
+        };
+        // El flujo deja de correr: la ventana del testigo arranca de cero.
+        active.witness.since = None;
+        let Err(cause) = sink.flush() else {
+            return Ok(Flushed::Kept);
+        };
+        // Un DAC que se fue no se reabre. Por servidor se intenta igual.
+        if !server && cause.kind == SinkErrorKind::Gone {
+            return Err(self.fail_route(cause));
+        }
+        eprintln!("engine: no se pudo descartar la cola ({cause:?}); reabro el PCM");
+        active.carried_xruns += sink.xruns();
+        let reopened = sink.prepare(&active.attempt).and_then(|prepared| {
+            if active.paused {
+                sink.pause()?;
+            }
+            Ok(prepared)
+        });
+        match reopened {
+            Ok(prepared) => {
+                active.prepared = prepared;
+                Ok(Flushed::Reopened(cause))
+            }
+            Err(error) => Err(self.end_route(error)),
+        }
+    }
+
+    /// Fin natural del tema: espera a que suene lo que queda. Bloquea. Para
+    /// volver a escribir sin reabrir hace falta un `flush`.
+    pub fn drain(&mut self) -> Result<(), SinkError> {
+        let active = self.active.as_mut().ok_or_else(no_route)?;
+        let sink = match active.attempt.target {
+            Target::Exclusive(_) => &mut self.exclusive,
+            Target::Server => &mut self.server,
+        };
+        match sink.drain() {
+            Ok(()) => {
+                // `drain` saca de la pausa.
+                active.paused = false;
+                active.witness.since = None;
+                Ok(())
+            }
+            Err(error) => Err(self.fail_route(error)),
+        }
+    }
+
+    /// Cuadros escritos que todavía no sonaron, a `attempt().rate`.
+    pub fn pending_frames(&mut self) -> Option<u64> {
+        let sink = match self.active.as_ref()?.attempt.target {
+            Target::Exclusive(_) => &mut self.exclusive,
+            Target::Server => &mut self.server,
+        };
+        sink.pending_frames()
+    }
+
+    /// Si el dispositivo se fue ya no hay ruta viva.
     fn fail_route(&mut self, error: SinkError) -> SinkError {
         if error.kind == SinkErrorKind::Gone {
-            self.exclusive.stop();
-            self.server.stop();
-            self.active = None;
-            self.failures.extend(error.to_failure());
+            return self.end_route(error);
         }
+        error
+    }
+
+    /// Suelta todo y deja el fallo en el historial.
+    fn end_route(&mut self, error: SinkError) -> SinkError {
+        self.exclusive.stop();
+        self.server.stop();
+        self.active = None;
+        self.failures.extend(error.to_failure());
         error
     }
 
@@ -300,7 +383,7 @@ mod tests {
     };
     use crate::probe::SampleFormat;
     use crate::verdict::{Reason, Severity};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     type Log = Arc<Mutex<Vec<Target>>>;
@@ -340,6 +423,12 @@ mod tests {
         fn drain(&mut self) -> Result<(), SinkError> {
             self.inner.drain()
         }
+        fn flush(&mut self) -> Result<(), SinkError> {
+            self.inner.flush()
+        }
+        fn pending_frames(&mut self) -> Option<u64> {
+            self.inner.pending_frames()
+        }
         fn stop(&mut self) {
             self.inner.stop()
         }
@@ -359,6 +448,9 @@ mod tests {
         exclusive_log: Log,
         server_log: Log,
         held: Arc<AtomicBool>,
+        /// `prepare` y `flush` de cada sink: (exclusivo, servidor).
+        prepares: [Arc<AtomicUsize>; 2],
+        flushes: [Arc<AtomicUsize>; 2],
     }
 
     fn rig(exclusive: Script, server: Script) -> Rig {
@@ -372,11 +464,13 @@ mod tests {
         let sv = FakeSink::new(DevicePath("server".into()), server_caps, server);
         let exclusive_log = Log::default();
         let server_log = Log::default();
+        let prepares = [ex.prepares(), sv.prepares()];
+        let flushes = [ex.flushes(), sv.flushes()];
         let engine = Engine::new(
             Box::new(Spy { inner: ex, server: false, log: exclusive_log.clone() }),
             Box::new(Spy { inner: sv, server: true, log: server_log.clone() }),
         );
-        Rig { engine, exclusive_log, server_log, held }
+        Rig { engine, exclusive_log, server_log, held, prepares, flushes }
     }
 
     fn intent(bits: u32) -> Intent {
@@ -678,5 +772,88 @@ mod tests {
         r.engine.play(&intent(16), &caps, &opted());
         assert_eq!(rung(&r), Some(RungId::Shared));
         assert!(r.exclusive_log.lock().unwrap().is_empty());
+    }
+
+    fn count(c: &Arc<AtomicUsize>) -> usize {
+        c.load(Ordering::SeqCst)
+    }
+
+    fn feed(r: &mut Rig) {
+        r.engine.write(&SourceBlock::S24In32(&[0; 8])).unwrap();
+    }
+
+    #[test]
+    fn flush_and_drain_never_prepare_again() {
+        let script = Script::new().push(RungId::Exact, Point::WriteAfter, fail(SinkErrorKind::Xrun));
+        let mut r = rig(script, Script::new());
+        play(&mut r, 24);
+        feed(&mut r);
+        assert_eq!(r.engine.pending_frames(), Some(4));
+        assert_eq!(r.engine.flush(), Ok(Flushed::Kept));
+        assert_eq!(r.engine.pending_frames(), Some(0));
+        feed(&mut r);
+        r.engine.drain().unwrap();
+        assert_eq!(r.engine.pending_frames(), Some(0));
+        assert_eq!((count(&r.prepares[0]), count(&r.flushes[0])), (1, 1));
+        assert_eq!(rung(&r), Some(RungId::Exact));
+        // El corte de antes del seek sigue contando.
+        assert!(r.engine.verdict().reasons().contains(&Reason::Xrun));
+    }
+
+    #[test]
+    fn flush_while_paused_holds_and_stop_releases() {
+        let mut r = rig(Script::new(), Script::new());
+        play(&mut r, 24);
+        feed(&mut r);
+        r.engine.pause().unwrap();
+        assert_eq!(r.engine.flush(), Ok(Flushed::Kept));
+        assert!(r.held.load(Ordering::SeqCst));
+        assert!(r.engine.write(&SourceBlock::S24In32(&[0; 8])).is_err());
+        r.engine.resume().unwrap();
+        feed(&mut r);
+        r.engine.stop();
+        assert!(!r.held.load(Ordering::SeqCst));
+        assert!(r.engine.flush().is_err());
+        assert!(r.engine.drain().is_err());
+        assert_eq!(r.engine.pending_frames(), None);
+    }
+
+    #[test]
+    fn failed_server_flush_reopens_and_keeps_pause_and_xruns() {
+        let error = SinkError::new(SinkErrorKind::OpenFailed);
+        let script = Script::new()
+            .push(RungId::Exact, Point::Open, fail(SinkErrorKind::Busy));
+        // El servidor falso ve el intento como exclusivo, con su escalón.
+        let server = Script::new()
+            .push(RungId::Shared, Point::WriteAfter, fail(SinkErrorKind::Xrun))
+            .push(RungId::Shared, Point::Flush, Fault::Fail(error))
+            .push(RungId::Shared, Point::Flush, Fault::Fail(error))
+            .push(RungId::Shared, Point::Open, Fault::Pass)
+            .push(RungId::Shared, Point::Open, Fault::Pass)
+            .push(RungId::Shared, Point::Open, fail(SinkErrorKind::Busy));
+        let mut r = rig(script, server);
+        play(&mut r, 24);
+        feed(&mut r);
+        r.engine.pause().unwrap();
+        assert_eq!(r.engine.flush(), Ok(Flushed::Reopened(error)));
+        assert_eq!(count(&r.prepares[1]), 2);
+        assert!(r.engine.write(&SourceBlock::S24In32(&[0; 8])).is_err());
+        assert!(r.engine.verdict().reasons().contains(&Reason::Xrun));
+        // Si tampoco abre, no queda ruta y el motivo queda a la vista.
+        assert_eq!(r.engine.flush().unwrap_err().kind, SinkErrorKind::Busy);
+        assert_eq!(rung(&r), None);
+        assert!(r.engine.verdict().reasons().contains(&Reason::DeviceBusy));
+    }
+
+    #[test]
+    fn flush_on_a_gone_dac_does_not_reopen() {
+        let script = Script::new().push(RungId::Exact, Point::Flush, fail(SinkErrorKind::Gone));
+        let mut r = rig(script, Script::new());
+        play(&mut r, 24);
+        assert_eq!(r.engine.flush().unwrap_err().kind, SinkErrorKind::Gone);
+        assert_eq!(count(&r.prepares[0]), 1);
+        assert_eq!(rung(&r), None);
+        assert!(!r.held.load(Ordering::SeqCst));
+        assert!(r.engine.verdict().reasons().contains(&Reason::DeviceGone));
     }
 }

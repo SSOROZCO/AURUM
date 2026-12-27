@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::packer::SampleBlock;
 use crate::probe::SampleFormat;
@@ -298,6 +298,11 @@ pub trait PcmSink: Send {
     fn pause(&mut self) -> Result<(), SinkError>;
     fn resume(&mut self) -> Result<(), SinkError>;
     fn drain(&mut self) -> Result<(), SinkError>;
+    /// Descarta lo encolado sin cerrar el PCM. Deja la pausa como estaba y
+    /// no toca el contador de cortes.
+    fn flush(&mut self) -> Result<(), SinkError>;
+    /// Cuadros aceptados que todavía no sonaron; `None` si no se sabe.
+    fn pending_frames(&mut self) -> Option<u64>;
     fn stop(&mut self);
     fn xruns(&self) -> u64;
 
@@ -330,6 +335,7 @@ pub enum Point {
     Pause,
     Resume,
     Drain,
+    Flush,
     PartialWrite,
     /// Evidencia del dispositivo: `Hz(Some)` es la tasa a la que corre,
     /// `Hz(None)` no se puede leer y `Pass` no hay evidencia.
@@ -418,6 +424,10 @@ pub struct FakeSink {
     held: Arc<AtomicBool>,
     data: Vec<u8>,
     xruns: u64,
+    /// Cuadros aceptados desde el último vaciado; el falso no consume.
+    queued: u64,
+    prepares: Arc<AtomicUsize>,
+    flushes: Arc<AtomicUsize>,
 }
 
 impl FakeSink {
@@ -430,12 +440,25 @@ impl FakeSink {
             held: Arc::new(AtomicBool::new(false)),
             data: Vec::new(),
             xruns: 0,
+            queued: 0,
+            prepares: Arc::default(),
+            flushes: Arc::default(),
         }
     }
 
     /// Testigo de la retención: sigue legible después de soltar el sink.
     pub fn held(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.held)
+    }
+
+    /// Cuántas veces se llamó a `prepare`, haya salido bien o no.
+    pub fn prepares(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.prepares)
+    }
+
+    /// Cuántos `flush` salieron bien.
+    pub fn flushes(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.flushes)
     }
 
     /// Bytes que el dispositivo falso recibió.
@@ -523,8 +546,10 @@ impl PcmSink for FakeSink {
 
     fn prepare(&mut self, attempt: &Attempt) -> Result<Prepared, SinkError> {
         // Un intento nuevo empieza de cero, y uno fallido no retiene nada.
+        self.prepares.fetch_add(1, Ordering::SeqCst);
         self.stop();
         self.xruns = 0;
+        self.queued = 0;
         self.data.clear();
         match &attempt.target {
             Target::Exclusive(device) if *device == self.device => {}
@@ -560,6 +585,7 @@ impl PcmSink for FakeSink {
         let bytes = block.to_bytes();
         let width = bytes.len().checked_div(block.samples()).unwrap_or(0);
         self.data.extend_from_slice(&bytes[..samples * width]);
+        self.queued += (samples / open.frame) as u64;
         Ok(Written { samples })
     }
 
@@ -590,7 +616,22 @@ impl PcmSink for FakeSink {
         let open = self.current()?;
         self.check(open.rung, Point::Drain)
             .map_err(|e| self.lose_if_gone(e))?;
+        self.queued = 0;
+        self.open = Some(Open { paused: false, ..open });
         Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), SinkError> {
+        let open = self.current()?;
+        self.check(open.rung, Point::Flush)
+            .map_err(|e| self.lose_if_gone(e))?;
+        self.queued = 0;
+        self.flushes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn pending_frames(&mut self) -> Option<u64> {
+        self.open.map(|_| self.queued)
     }
 
     fn stop(&mut self) {
@@ -845,5 +886,24 @@ mod tests {
     fn release_timeout_detail_has_the_milliseconds() {
         let e = SinkError::new(SinkErrorKind::ReleaseTimeout { waited_ms: 3000 });
         assert_eq!(e.to_failure().unwrap().detail.as_deref(), Some("3000 ms"));
+    }
+
+    #[test]
+    fn flush_discards_the_queue_without_reopening() {
+        let mut s = open(Script::new());
+        let (prepares, flushes) = (s.prepares(), s.flushes());
+        s.write(&SampleBlock::S32(&[1, 2, 3, 4])).unwrap();
+        assert_eq!(s.pending_frames(), Some(2));
+        s.pause().unwrap();
+        s.flush().unwrap();
+        assert_eq!(s.pending_frames(), Some(0));
+        // Sigue retenido y en pausa, sin otro prepare.
+        assert!(s.held().load(Ordering::SeqCst));
+        assert!(s.write(&SampleBlock::S32(&[0, 0])).is_err());
+        assert_eq!(prepares.load(Ordering::SeqCst), 1);
+        assert_eq!(flushes.load(Ordering::SeqCst), 1);
+        s.stop();
+        assert!(s.flush().is_err());
+        assert_eq!(s.pending_frames(), None);
     }
 }
