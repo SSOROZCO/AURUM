@@ -207,6 +207,9 @@ pub struct DeviceProfile {
     /// `vendor:product` del dispositivo al que pertenece el perfil. Va al
     /// final, por lo mismo. En una clave `USB=` repite el de la clave.
     pub usbid: Option<String>,
+    /// El exclusivo venía de la clave débil y quedó apagado al mudarse: hay
+    /// que confirmarlo. Se limpia con `set_exclusive`. Va al final.
+    pub confirm_exclusive: bool,
 }
 
 /// Lo que hay que saber de la identidad al cargar el perfil.
@@ -215,6 +218,9 @@ pub struct Identity {
     pub strength: Strength,
     /// El registro se acaba de mudar desde esta clave.
     pub migrated_from: Option<DeviceKey>,
+    /// El exclusivo se apagó al pasar de la clave del modelo a la de la
+    /// unidad. Se declara hasta que el usuario decida.
+    pub reconfirm_exclusive: bool,
     /// Registro viejo que no se muda porque la serie no se pudo leer.
     pub unmigrated: Option<DeviceKey>,
     /// El registro tiene este `usbid` y ahora no se puede leer: sin exclusivo
@@ -227,9 +233,21 @@ impl Identity {
     pub fn is_notable(&self) -> bool {
         matches!(self.strength, Strength::Model(_))
             || self.migrated_from.is_some()
+            || self.reconfirm_exclusive
             || self.unmigrated.is_some()
             || self.unverified.is_some()
     }
+}
+
+/// Registro anterior a `confirm_exclusive`.
+#[derive(Serialize, Deserialize)]
+struct ProfileV3 {
+    dsd_native: BTreeMap<u32, RateVerdict>,
+    dop: BTreeMap<u32, RateVerdict>,
+    notes: String,
+    updated_at: i64,
+    exclusive: bool,
+    usbid: Option<String>,
 }
 
 /// Registro anterior al `usbid`.
@@ -264,6 +282,17 @@ fn decode(bytes: &[u8]) -> Result<DeviceProfile> {
     if let Some(profile) = read_as::<DeviceProfile>(bytes)? {
         return Ok(profile);
     }
+    if let Some(old) = read_as::<ProfileV3>(bytes)? {
+        return Ok(DeviceProfile {
+            dsd_native: old.dsd_native,
+            dop: old.dop,
+            notes: old.notes,
+            updated_at: old.updated_at,
+            exclusive: old.exclusive,
+            usbid: old.usbid,
+            confirm_exclusive: false,
+        });
+    }
     if let Some(old) = read_as::<ProfileV2>(bytes)? {
         return Ok(DeviceProfile {
             dsd_native: old.dsd_native,
@@ -272,6 +301,7 @@ fn decode(bytes: &[u8]) -> Result<DeviceProfile> {
             updated_at: old.updated_at,
             exclusive: old.exclusive,
             usbid: None,
+            confirm_exclusive: false,
         });
     }
     let (old, _) = bincode::serde::decode_from_slice::<ProfileV1, _>(bytes, BINCODE_CONFIG)?;
@@ -282,6 +312,7 @@ fn decode(bytes: &[u8]) -> Result<DeviceProfile> {
         updated_at: old.updated_at,
         exclusive: false,
         usbid: None,
+        confirm_exclusive: false,
     })
 }
 
@@ -363,6 +394,12 @@ impl ProfileStore {
             return Ok(None);
         };
         profile.usbid = ident.usbid.clone();
+        // La clave `USB=` es del modelo, no de esta unidad: su opt-in no viaja.
+        // El de un `CARD=` sí, que ya era de este dispositivo.
+        if old.usbid().is_some() && profile.exclusive {
+            profile.exclusive = false;
+            profile.confirm_exclusive = true;
+        }
         // En un solo lote: o se muda entero o queda como estaba.
         let mut batch = self.db.batch().durability(Some(PersistMode::SyncAll));
         batch.insert(&self.profiles, key.as_str().as_bytes(), encode(&profile)?);
@@ -425,6 +462,8 @@ impl ProfileStore {
         }
         let mut profile = self.for_write(ident)?;
         profile.exclusive = on;
+        // Encender o apagar es decidir: ya no hay nada que confirmar.
+        profile.confirm_exclusive = false;
         // Sin `usbid` legible, encenderlo desata el registro del que tuviera.
         if on && ident.usbid.is_none() {
             profile.usbid = None;
@@ -444,6 +483,7 @@ impl ProfileStore {
         let mut identity = Identity {
             strength: ident.strength(),
             migrated_from: self.migrate(ident)?,
+            reconfirm_exclusive: false,
             unmigrated: None,
             unverified: None,
         };
@@ -453,6 +493,7 @@ impl ProfileStore {
         let Some(mut profile) = self.read(&ident.key())? else {
             return Ok((DeviceProfile::default(), identity));
         };
+        identity.reconfirm_exclusive = profile.confirm_exclusive;
         if ident.usbid.is_none() && profile.usbid.is_some() {
             // Solo en memoria: no poder leerlo no prueba que sea otro.
             profile.exclusive = false;
@@ -766,7 +807,7 @@ mod tests {
             let (profile, identity) = s.load_for(&ident).unwrap();
             assert!(profile.exclusive);
             assert_eq!(identity.migrated_from, Some(base));
-            assert!(identity.is_notable());
+            assert!(identity.is_notable() && !identity.reconfirm_exclusive);
             assert!(!s.load_for(&ident).unwrap().1.is_notable());
         }
         let s = store(&dir);
@@ -933,9 +974,54 @@ mod tests {
         let before = s.read(&weak.key()).unwrap().unwrap();
         let ident = usb("Q1", Q1, "FA101293");
         let (profile, identity) = s.load_for(&ident).unwrap();
-        assert_eq!(profile, before);
+        // Todo viaja menos el opt-in.
+        let expected = DeviceProfile {
+            exclusive: false,
+            confirm_exclusive: true,
+            ..before
+        };
+        assert_eq!(profile, expected);
+        assert_eq!(profile.native_verdict(2_822_400), RateVerdict::Degraded);
+        assert!(identity.reconfirm_exclusive && identity.is_notable());
         assert_eq!(identity.migrated_from, Some(weak.key()));
         assert_eq!(s.list_keys().unwrap(), [leftover, ident.key()]);
+    }
+
+    #[test]
+    fn the_confirmation_stays_pending_until_the_user_decides() {
+        let dir = TempDir::new("profile-confirm");
+        let ident = usb("Q1", Q1, "FA101293");
+        {
+            let s = store(&dir);
+            s.set_exclusive(&usb("Q1", Q1, "0000"), true).unwrap();
+            // La migración la dispara una escritura, no una carga.
+            s.set_dop_verdict(&ident, 5_644_800, RateVerdict::Clean).unwrap();
+            s.persist().unwrap();
+        }
+        let s = store(&dir);
+        for _ in 0..2 {
+            let (profile, identity) = s.load_for(&ident).unwrap();
+            assert!(!profile.exclusive && identity.reconfirm_exclusive);
+        }
+        s.set_exclusive(&ident, true).unwrap();
+        let (profile, identity) = s.load_for(&ident).unwrap();
+        assert!(profile.exclusive && !identity.reconfirm_exclusive);
+    }
+
+    #[test]
+    fn records_without_the_confirmation_field_still_decode() {
+        let old = ProfileV3 {
+            dsd_native: BTreeMap::new(),
+            dop: BTreeMap::new(),
+            notes: "7g".into(),
+            updated_at: 11,
+            exclusive: true,
+            usbid: Some(Q1.into()),
+        };
+        let bytes = bincode::serde::encode_to_vec(&old, BINCODE_CONFIG).unwrap();
+        let profile = decode(&bytes).unwrap();
+        assert!(profile.exclusive && !profile.confirm_exclusive);
+        assert_eq!((profile.notes.as_str(), profile.usbid.as_deref()), ("7g", Some(Q1)));
     }
 
     #[test]
