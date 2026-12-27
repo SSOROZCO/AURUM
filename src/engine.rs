@@ -80,6 +80,8 @@ struct Active {
     xrun_base: u64,
     /// Muestras de este tema que el volumen saturó.
     clipped: u64,
+    /// El tema se puso sobre el PCM que ya estaba abierto.
+    reused: bool,
 }
 
 /// Lo que decide si el PCM abierto sirve: destino (dispositivo), tasa, formato
@@ -159,6 +161,11 @@ impl Engine {
         self.active.as_ref().map(|a| &a.attempt)
     }
 
+    /// La ruta viva se armó sin `prepare`.
+    pub fn reused(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.reused)
+    }
+
     /// Recorre la escalera: gana el primero que prepara. Si el primer escalón
     /// pide el mismo PCM que ya está abierto, se reutiliza sin `prepare`; lo
     /// encolado del tema anterior se descarta. Historial y cortes empiezan de
@@ -204,6 +211,7 @@ impl Engine {
                         carried_xruns: 0,
                         xrun_base: 0,
                         clipped: 0,
+                        reused: false,
                     });
                     break;
                 }
@@ -249,6 +257,7 @@ impl Engine {
             carried_xruns: 0,
             xrun_base: sink.xruns(),
             clipped: 0,
+            reused: true,
         });
         Ok(())
     }
