@@ -18,6 +18,7 @@ mod packer;
 mod hal;
 mod ladder;
 mod engine;
+mod decode;
 #[cfg(target_os = "linux")]
 mod alsa_sink;
 #[cfg(target_os = "linux")]
