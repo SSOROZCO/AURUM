@@ -5,6 +5,10 @@
 //! motor: así hay un único hilo que toca los sinks y los tests avanzan paso a
 //! paso, sin dormir a ciegas. El bucle de ese hilo lo pone quien integre.
 //!
+//! Seek: el decodificador salta y abre una generación nueva en el anillo;
+//! mientras tanto la bomba solo hace `read(0)`, que tira lo viejo y le hace
+//! lugar. BRÚGV se reinicia y el motor hace `flush`.
+//!
 //! Reglas:
 //! - Anillo vacío no escribe nada. Si el motor se está quedando sin qué
 //!   sonar, se cuenta un underrun.
@@ -44,6 +48,8 @@ pub trait Source: Send + 'static {
     fn total_frames(&self) -> Option<u64>;
     /// `Ok(None)` es el fin limpio.
     fn next_block(&mut self) -> Result<Option<SourceBlock<'_>>, DecodeError>;
+    /// Salta a un cuadro y devuelve dónde quedó.
+    fn seek(&mut self, frame: u64) -> Result<u64, DecodeError>;
     fn bad_packets(&self) -> u64 {
         0
     }
@@ -58,6 +64,9 @@ impl Source for TrackDecoder {
     }
     fn next_block(&mut self) -> Result<Option<SourceBlock<'_>>, DecodeError> {
         TrackDecoder::next_block(self)
+    }
+    fn seek(&mut self, frame: u64) -> Result<u64, DecodeError> {
+        TrackDecoder::seek(self, frame).map(|s| s.frame)
     }
     fn bad_packets(&self) -> u64 {
         TrackDecoder::bad_packets(self)
@@ -113,54 +122,96 @@ impl Samples {
     }
 }
 
+/// Órdenes al hilo decodificador. Soltar el extremo es la orden de irse.
+enum Command {
+    Seek(u64),
+}
+
 /// Lo que el hilo decodificador tiene para contar.
 enum Report {
+    /// Respuesta a un salto; sale después de abrir la generación nueva.
+    Sought(Result<u64, DecodeError>),
     BadPackets(u64),
     Failed(DecodeError),
 }
 
-/// Llena el anillo hasta el fin. Se va cuando la sesión suelta su extremo de
-/// `alive`, sin que nadie lo espere: stop no depende de un disco lento.
+/// Llena el anillo y atiende saltos, también con el anillo lleno o con el
+/// tema ya terminado. Se va cuando la sesión suelta su extremo, sin que nadie
+/// lo espere: stop no depende de un disco lento.
 fn decode<S: Source>(
     mut source: S,
     mut block: Samples,
     channels: usize,
     mut ring: Producer,
-    alive: Receiver<()>,
+    commands: Receiver<Command>,
     reports: Sender<Report>,
 ) {
     let mut from = 0;
-    let result = loop {
-        if matches!(alive.try_recv(), Err(TryRecvError::Disconnected)) {
-            return;
-        }
-        if from < block.len() {
-            match ring.write(&block.block(from, block.len())) {
-                Ok(0) => {
-                    if alive.recv_timeout(FULL_WAIT) == Err(RecvTimeoutError::Disconnected) {
-                        return;
-                    }
-                }
-                Ok(frames) => from += frames * channels,
-                Err(e) => break Err(ring_error(e)),
+    let mut finished = false;
+    let mut full = false;
+    loop {
+        // Sin nada que escribir se espera la orden; si no, solo se mira.
+        let command = if finished || full {
+            match commands.recv_timeout(FULL_WAIT) {
+                Ok(command) => Some(command),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
             }
+        } else {
+            match commands.try_recv() {
+                Ok(command) => Some(command),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => return,
+            }
+        };
+        full = false;
+        if let Some(Command::Seek(frame)) = command {
+            let landed = source.seek(frame);
+            // Lo que hay en el anillo queda viejo antes de avisar.
+            ring.new_generation();
+            block = Samples::new();
+            from = 0;
+            finished = landed.is_err();
+            if finished {
+                ring.finish();
+            }
+            let _ = reports.send(Report::Sought(landed));
             continue;
         }
-        match source.next_block() {
-            Ok(Some(next)) => {
-                block.set(&next);
-                from = 0;
-            }
-            Ok(None) => break Ok(()),
-            Err(e) => break Err(e),
+        if finished {
+            continue;
         }
-    };
-    // Primero el motivo y después el fin: quien ve el fin ya lo tiene.
-    let _ = reports.send(Report::BadPackets(source.bad_packets()));
-    if let Err(e) = result {
-        let _ = reports.send(Report::Failed(e));
+        let result = if from < block.len() {
+            match ring.write(&block.block(from, block.len())) {
+                Ok(0) => {
+                    full = true;
+                    continue;
+                }
+                Ok(frames) => {
+                    from += frames * channels;
+                    continue;
+                }
+                Err(e) => Err(ring_error(e)),
+            }
+        } else {
+            match source.next_block() {
+                Ok(Some(next)) => {
+                    block.set(&next);
+                    from = 0;
+                    continue;
+                }
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            }
+        };
+        // Primero el motivo y después el fin: quien ve el fin ya lo tiene.
+        let _ = reports.send(Report::BadPackets(source.bad_packets()));
+        if let Err(e) = result {
+            let _ = reports.send(Report::Failed(e));
+        }
+        ring.finish();
+        finished = true;
     }
-    ring.finish();
 }
 
 fn ring_error(error: RingError) -> DecodeError {
@@ -301,7 +352,12 @@ struct Track {
     ring: Consumer,
     reports: Receiver<Report>,
     /// Soltarlo le avisa al decodificador que se vaya.
-    _alive: Sender<()>,
+    commands: Sender<Command>,
+    /// Cuadro del archivo donde empezó la generación actual.
+    base: u64,
+    /// Saltos pedidos y sin respuesta: hasta entonces no se lee el anillo.
+    seeking: u32,
+    broken: Option<DecodeError>,
     resampler: Resampler,
     channels: usize,
     file_rate: u32,
@@ -326,12 +382,25 @@ impl Track {
         let heard = self.written - pending.min(self.written);
         let frames = u128::from(heard) * u128::from(self.file_rate) / u128::from(self.out_rate);
         // La cola de BRÚGV suena más allá del último cuadro del archivo.
-        (frames as u64).min(self.read)
+        self.base + (frames as u64).min(self.read)
     }
 
     fn take_reports(&mut self, stats: &mut Stats) {
         loop {
             match self.reports.try_recv() {
+                Ok(Report::Sought(result)) => {
+                    self.seeking = self.seeking.saturating_sub(1);
+                    match result {
+                        Ok(at) => {
+                            if self.seeking == 0 {
+                                self.base = at;
+                            }
+                            // Un error de antes del salto ya no vale.
+                            self.error = None;
+                        }
+                        Err(e) => self.broken = Some(e),
+                    }
+                }
                 Ok(Report::BadPackets(n)) => stats.bad_packets = n,
                 Ok(Report::Failed(e)) => self.error = Some(e),
                 Err(TryRecvError::Empty) => break,
@@ -442,16 +511,19 @@ impl Session {
             Ok(ends) => ends,
             Err(e) => return Err(self.fail(SessionError::Ring(e))),
         };
-        let (alive, watch) = channel();
+        let (commands, orders) = channel();
         let (reports, inbox) = channel();
         let total = self.duration;
-        thread::spawn(move || decode(source, first, channels, producer, watch, reports));
+        thread::spawn(move || decode(source, first, channels, producer, orders, reports));
 
         let how = route(previous.as_ref(), &attempt, self.engine.reused());
         self.track = Some(Track {
             ring: consumer,
             reports: inbox,
-            _alive: alive,
+            commands,
+            base: 0,
+            seeking: 0,
+            broken: None,
             resampler,
             channels,
             file_rate: intent.file_rate,
@@ -478,6 +550,16 @@ impl Session {
             return Step::Idle;
         };
         track.take_reports(&mut self.stats);
+        if let Some(e) = track.broken.take() {
+            self.fail(SessionError::Decode(e));
+            return Step::Idle;
+        }
+        if track.seeking > 0 {
+            // Tira lo viejo y hace lugar, también en pausa.
+            track.ring.read(0);
+            self.stats.discarded = track.ring.stats().discarded;
+            return Step::Waiting;
+        }
         if self.state == State::Paused {
             return Step::Waiting;
         }
@@ -635,6 +717,37 @@ impl Session {
         }
     }
 
+    /// Salta a un cuadro del archivo. No espera al decodificador: la bomba
+    /// no escribe nada hasta que conteste. Fuera de rango no toca nada. Tras
+    /// el fin natural ya no hay tema: hay que volver a llamar a `play`.
+    pub fn seek(&mut self, frame: u64) -> Result<(), SessionError> {
+        let Some(track) = self.track.as_mut() else {
+            return Err(SessionError::NoTrack);
+        };
+        if let Some(total) = track.total
+            && frame > total
+        {
+            return Err(SessionError::Decode(DecodeError::SeekOutOfRange { frame, total }));
+        }
+        if track.commands.send(Command::Seek(frame)).is_err() {
+            return Err(self.fail(SessionError::DecoderDied));
+        }
+        track.resampler.reset();
+        track.pending = Samples::new();
+        track.offset = 0;
+        track.written = 0;
+        track.read = 0;
+        track.base = frame;
+        track.seeking += 1;
+        track.starving = false;
+        track.phase = Phase::Streaming;
+        track.error = None;
+        if let Err(e) = self.engine.flush() {
+            return Err(self.fail(SessionError::Sink(e)));
+        }
+        Ok(())
+    }
+
     /// Suelta el dispositivo al instante.
     pub fn stop(&mut self) {
         let had_track = self.track.take().is_some();
@@ -727,9 +840,12 @@ mod tests {
             self.data = vec![7; 200];
             Ok(Some(SourceBlock::S16(&self.data)))
         }
+        fn seek(&mut self, _: u64) -> Result<u64, DecodeError> {
+            Err(DecodeError::Seek("sin salto".into()))
+        }
     }
 
-    type Running = (Consumer, Sender<()>, Receiver<Report>, thread::JoinHandle<()>);
+    type Running = (Consumer, Sender<Command>, Receiver<Report>, thread::JoinHandle<()>);
 
     fn start(blocks: usize, end: Option<DecodeError>, frames: usize) -> Running {
         let source = Blocks { blocks, end, data: Vec::new() };
@@ -757,13 +873,15 @@ mod tests {
     #[test]
     fn decoder_thread_fills_a_small_ring_and_reports_before_the_end() {
         let cut = DecodeError::Truncated { expected: 2000, got: 1000 };
-        let (mut ring, _alive, reports, thread) = start(10, Some(cut.clone()), 256);
+        let (mut ring, alive, reports, thread) = start(10, Some(cut.clone()), 256);
         assert_eq!(drain(&mut ring), 1000);
         // Quien ve el fin ya tiene el motivo.
         let failed = reports
             .try_iter()
             .any(|r| matches!(r, Report::Failed(e) if e == cut));
         assert!(failed);
+        // Sigue vivo por si piden un salto.
+        drop(alive);
         thread.join().unwrap();
     }
 
@@ -786,7 +904,7 @@ mod session_tests {
     };
     use crate::packer::SampleBlock;
     use crate::probe::SampleFormat;
-    use crate::verdict::{Reason, SourceDepth};
+    use crate::verdict::{Reason, Severity, SourceDepth};
 
     #[derive(Debug, PartialEq)]
     enum Op {
@@ -929,6 +1047,9 @@ mod session_tests {
                 Err(_) => Ok(None),
             }
         }
+        fn seek(&mut self, _: u64) -> Result<u64, DecodeError> {
+            Err(DecodeError::Seek("sin salto".into()))
+        }
     }
 
     fn scripted(rate: u32) -> (Sender<Result<usize, DecodeError>>, Scripted) {
@@ -1034,6 +1155,81 @@ mod session_tests {
     }
 
     #[test]
+    fn underrun_is_counted_and_nothing_is_made_up() {
+        let mut r = rig();
+        let (feed, source) = scripted(44_100);
+        feed.send(Ok(2000)).unwrap();
+        r.pending.store(0, Ordering::SeqCst);
+        r.session.play_source(source, &caps(), &opted()).unwrap();
+        run_until(&mut r.session, |s| s.stats().underruns == 1);
+        for _ in 0..5 {
+            r.session.step();
+        }
+        // Un episodio cuenta una vez.
+        assert_eq!(r.session.stats().underruns, 1);
+        assert_eq!(written(&r.exclusive), 2000);
+        feed.send(Ok(100)).unwrap();
+        drop(feed);
+        run_until(&mut r.session, |s| s.state() == State::Ended);
+        assert_eq!(written(&r.exclusive), 2100);
+        let log = r.exclusive.lock().unwrap();
+        assert!(!log.iter().any(|op| matches!(op, Op::Write(_, true))));
+    }
+
+    #[test]
+    fn file_errors_are_declared_with_their_reason() {
+        let mut r = rig();
+        let missing = Path::new("/no/existe.flac");
+        let error = r.session.play(missing, &caps(), &opted()).unwrap_err();
+        assert!(matches!(error, SessionError::Decode(DecodeError::Open(_))));
+        assert_eq!(r.session.state(), State::Failed);
+        assert_eq!(count(&r.exclusive, Op::Prepare), 0);
+
+        // Cortado a mitad: suena lo que hay y no cuenta como fin natural.
+        let (feed, source) = scripted(44_100);
+        let cut = DecodeError::Truncated { expected: 900, got: 500 };
+        feed.send(Ok(500)).unwrap();
+        feed.send(Err(cut.clone())).unwrap();
+        r.session.take_events();
+        r.session.play_source(source, &caps(), &opted()).unwrap();
+        run_until(&mut r.session, |s| s.state() == State::Failed);
+        assert_eq!(written(&r.exclusive), 500);
+        assert!(!r.held.load(Ordering::SeqCst));
+        assert_ne!(r.session.verdict().severity(), Severity::BitPerfect);
+        assert_eq!(
+            r.session.take_events().last(),
+            Some(&Event::Failed(SessionError::Decode(cut)))
+        );
+    }
+
+    #[test]
+    fn next_track_reuses_the_pcm_or_says_why_not() {
+        let mut r = rig();
+        let play = |r: &mut Rig, rate| {
+            r.session.play_source(track(rate, 500), &caps(), &opted()).unwrap();
+            run_until(&mut r.session, |s| s.state() == State::Ended);
+            r.session.take_events()[0].clone()
+        };
+        assert_eq!(play(&mut r, 44_100), Event::Started(Route::First));
+        assert_eq!(play(&mut r, 44_100), Event::Started(Route::Reused));
+        assert_eq!(count(&r.exclusive, Op::Prepare), 1);
+        // El anterior se drenó antes: el flush de reutilizar no corta audio.
+        assert_eq!(written(&r.exclusive), 1000);
+        assert_eq!(play(&mut r, 48_000), Event::Started(Route::Reprepared(Why::Rate)));
+        assert_eq!(count(&r.exclusive, Op::Prepare), 2);
+
+        // 44101 pide una tabla imposible: se declara y va por compartido.
+        play(&mut r, 44_101);
+        let fallback = r.session.resample_fallback().unwrap();
+        assert_eq!((fallback.from, fallback.to), (44_101, 44_100));
+        assert!(matches!(fallback.cause, ResampleError::TooLarge { .. }));
+        for lang in [Lang::Es, Lang::En] {
+            assert!(fallback.describe(lang).contains("44101"));
+        }
+        assert_eq!(written(&r.server), 500);
+    }
+
+    #[test]
     fn without_opt_in_hardware_is_never_touched() {
         let mut r = rig();
         r.session.play_source(track(44_100, 500), &caps(), &Policy::default()).unwrap();
@@ -1045,5 +1241,109 @@ mod session_tests {
         r.session.stop();
         let error = r.session.pause().unwrap_err();
         assert_eq!(error, SessionError::NoTrack);
+    }
+
+    /// Antes del salto entrega ceros y después no: un cero escrito tras el
+    /// `flush` es audio viejo.
+    struct Ramp {
+        rate: u32,
+        at: u64,
+        total: u64,
+        sought: bool,
+        buffer: Vec<i16>,
+    }
+
+    impl Source for Ramp {
+        fn intent(&self) -> Intent {
+            Intent {
+                channels: 2,
+                file_rate: self.rate,
+                dsd_rate: None,
+                depth: SourceDepth::Integer(16),
+                lossy: false,
+            }
+        }
+        fn total_frames(&self) -> Option<u64> {
+            Some(self.total)
+        }
+        fn next_block(&mut self) -> Result<Option<SourceBlock<'_>>, DecodeError> {
+            let n = (self.total - self.at).min(500);
+            if n == 0 {
+                return Ok(None);
+            }
+            self.at += n;
+            self.buffer = vec![if self.sought { 1000 } else { 0 }; n as usize * 2];
+            Ok(Some(SourceBlock::S16(&self.buffer)))
+        }
+        fn seek(&mut self, frame: u64) -> Result<u64, DecodeError> {
+            self.at = frame;
+            self.sought = true;
+            Ok(frame)
+        }
+    }
+
+    fn ramp_source(rate: u32, total: u64) -> Ramp {
+        Ramp { rate, at: 0, total, sought: false, buffer: Vec::new() }
+    }
+
+    /// Cuadros escritos después del último `flush` y si alguno traía ceros.
+    fn after_flush(log: &Arc<Mutex<Vec<Op>>>) -> (usize, bool) {
+        let log = log.lock().unwrap();
+        let from = log.iter().rposition(|op| *op == Op::Flush).unwrap();
+        log[from..].iter().fold((0, false), |(frames, old), op| match op {
+            Op::Write(n, zero) => (frames + n, old || *zero),
+            _ => (frames, old),
+        })
+    }
+
+    #[test]
+    fn seek_never_lets_old_audio_through() {
+        // Mucho más largo que el anillo: el salto lo encuentra lleno.
+        let mut r = rig();
+        r.session.play_source(ramp_source(44_100, 200_000), &caps(), &opted()).unwrap();
+        run_until(&mut r.session, |s| s.stats().frames_written >= 2048);
+        r.session.seek(150_000).unwrap();
+        run_until(&mut r.session, |s| s.state() == State::Ended);
+        assert_eq!(after_flush(&r.exclusive), (50_000, false));
+    }
+
+    #[test]
+    fn position_is_consistent_after_seek() {
+        // A 88,2k trabaja BRÚGV: si no se reiniciara, sobrarían cuadros.
+        let mut r = rig();
+        r.session.play_source(ramp_source(88_200, 100_000), &caps(), &opted()).unwrap();
+        run_until(&mut r.session, |s| s.stats().frames_written >= 1024);
+        let out = r.session.seek(100_001).unwrap_err();
+        assert!(matches!(out, SessionError::Decode(DecodeError::SeekOutOfRange { .. })));
+        assert_eq!(count(&r.exclusive, Op::Flush), 0);
+        r.session.seek(60_000).unwrap();
+        assert_eq!(r.session.position(), 60_000);
+        run_until(&mut r.session, |s| s.state() == State::Ended);
+        let tail = Resampler::new(88_200, 44_100, 2, CHUNK).unwrap().latency_output_frames();
+        assert_eq!(after_flush(&r.exclusive).0, 20_000 + tail);
+        assert_eq!(r.session.position(), 100_000);
+    }
+
+    #[test]
+    fn seek_while_paused_with_a_full_ring_does_not_block() {
+        let path = wav("salto", 100_000);
+        let mut r = rig();
+        r.session.play(&path, &caps(), &opted()).unwrap();
+        r.session.pause().unwrap();
+        thread::sleep(Duration::from_millis(50));
+        // Dos seguidos: vale el último.
+        r.session.seek(20_000).unwrap();
+        r.session.seek(90_000).unwrap();
+        for _ in 0..50 {
+            r.session.step();
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(written(&r.exclusive), 0, "en pausa no se escribe");
+        assert!(r.held.load(Ordering::SeqCst));
+        r.session.resume().unwrap();
+        run_until(&mut r.session, |s| s.state() == State::Ended);
+        assert_eq!(after_flush(&r.exclusive).0, 10_000);
+        assert_eq!(r.session.position(), 100_000);
+        let _ = std::fs::remove_file(path);
     }
 }
