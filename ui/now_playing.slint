@@ -146,6 +146,35 @@ export component NowPlayingView inherits Rectangle {
                 if NowPlaying.year-text != "": Badge { text: NowPlaying.year-text; }
             }
 
+            // Veredicto del motor. Sin motor nuevo el nivel queda en 0.
+            if root.has-track && NowPlaying.verdict-level != 0: VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: NowPlaying.verdict-level == 4 ? I18n.t.verdict-measuring : NowPlaying.verdict-headline;
+                    color: NowPlaying.verdict-level == 1 ? Theme.verdict-ok
+                        : NowPlaying.verdict-level == 2 ? Theme.verdict-warn
+                        : NowPlaying.verdict-level == 3 ? Theme.verdict-bad
+                        : Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: 1.5px;
+                }
+                if NowPlaying.verdict-detail != "": Text {
+                    text: NowPlaying.verdict-detail;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    max-height: 60px;
+                }
+                if NowPlaying.device-held: Text {
+                    text: I18n.t.device-held;
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+
             Rectangle {
                 height: 80px;
 

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use crate::panel::{self, Panel, Report};
 use crate::session::State;
 
 enum Cmd {
@@ -33,6 +34,13 @@ struct Status {
     position: f64,
 }
 
+/// El veredicto publicado y hasta qué comando contempla.
+#[derive(Default)]
+struct Published {
+    seq: u64,
+    report: Option<Report>,
+}
+
 /// Mientras el hilo no atendió lo último, vale lo que se le pidió.
 fn view(seen: Status, sent: u64, wanted: (State, f64)) -> (State, f64) {
     if seen.seq < sent { wanted } else { (seen.state, seen.position) }
@@ -42,6 +50,10 @@ pub struct Remote {
     commands: Sender<(u64, Cmd)>,
     status: Arc<Mutex<Status>>,
     thread: RefCell<Option<JoinHandle<()>>>,
+    published: Arc<Mutex<Published>>,
+    /// Último pedido de abrir o de stop: lo publicado antes ya no vale.
+    fresh: Cell<u64>,
+    stopping: Cell<bool>,
     /// Tema armado y sin abrir, con su posición en segundos.
     armed: RefCell<Option<(PathBuf, f64)>>,
     sent: Cell<u64>,
@@ -54,11 +66,17 @@ impl Remote {
         let (commands, orders) = channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let shared = Arc::clone(&status);
-        let thread = std::thread::spawn(move || run(orders, shared, profiles, dsd_rate));
+        let published = Arc::new(Mutex::new(Published::default()));
+        let screen = Arc::clone(&published);
+        let thread =
+            std::thread::spawn(move || run(orders, shared, screen, profiles, dsd_rate));
         Self {
             commands,
             status,
             thread: RefCell::new(Some(thread)),
+            published,
+            fresh: Cell::new(0),
+            stopping: Cell::new(false),
             armed: RefCell::new(None),
             sent: Cell::new(0),
             wanted: Cell::new((State::Idle, 0.0)),
@@ -92,6 +110,8 @@ impl Remote {
             Some((path, at)) => {
                 let volume = self.volume.get();
                 self.send(Cmd::Load { path, at, volume }, (State::Playing, at));
+                self.fresh.set(self.sent.get());
+                self.stopping.set(false);
             }
             None => self.send(Cmd::Resume, (State::Playing, self.now().1)),
         }
@@ -109,6 +129,8 @@ impl Remote {
     pub fn stop(&self) {
         self.armed.borrow_mut().take();
         self.send(Cmd::Stop, (State::Idle, 0.0));
+        self.fresh.set(self.sent.get());
+        self.stopping.set(true);
     }
 
     fn seek(&self, seconds: f64) {
@@ -124,6 +146,16 @@ impl Remote {
         self.volume.set(volume);
         // No cambia el estado: no mueve la secuencia.
         let _ = self.commands.send((self.sent.get(), Cmd::Volume(volume)));
+    }
+
+    fn panel(&self) -> Panel {
+        let published = self.published.lock().unwrap_or_else(PoisonError::into_inner);
+        panel::choose(
+            self.armed.borrow().is_some(),
+            published.seq < self.fresh.get(),
+            self.stopping.get(),
+            published.report.as_ref(),
+        )
     }
 
     fn shutdown(&self) {
@@ -227,6 +259,24 @@ impl Output {
         }
     }
 
+    /// Con rodio no se mide: no se muestra nada.
+    pub fn panel(&self) -> Panel {
+        match self {
+            Self::Rodio(_) => Panel::Hidden,
+            Self::Engine(remote) => remote.panel(),
+        }
+    }
+
+    /// En pausa con el dispositivo abierto.
+    pub fn holds_device(&self) -> bool {
+        match self {
+            Self::Rodio(_) => false,
+            Self::Engine(remote) => {
+                remote.now().0 == State::Paused && matches!(remote.panel(), Panel::Report(_))
+            }
+        }
+    }
+
     /// Al cerrar: espera a que el hilo suelte el dispositivo.
     pub fn shutdown(&self) {
         if let Self::Engine(remote) = self {
@@ -253,7 +303,13 @@ fn choose(cards: &[(&str, bool, bool)], wanted: Option<&str>) -> Option<usize> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn run(_: Receiver<(u64, Cmd)>, _: Arc<Mutex<Status>>, _: PathBuf, _: u32) {
+fn run(
+    _: Receiver<(u64, Cmd)>,
+    _: Arc<Mutex<Status>>,
+    _: Arc<Mutex<Published>>,
+    _: PathBuf,
+    _: u32,
+) {
     eprintln!("motor: solo existe en Linux");
 }
 
@@ -279,7 +335,7 @@ mod linux {
     use crate::registry::{Registry, route};
     use crate::server_sink::ServerSink;
     use crate::session::{CHUNK, Event, Session, Source, Step};
-    use crate::verdict::{PathVerdict, SourceDepth};
+    use crate::verdict::SourceDepth;
 
     /// Si nadie pide el siguiente tras el fin natural, se suelta igual.
     const RELEASE_AFTER_END: Duration = Duration::from_secs(3);
@@ -348,7 +404,10 @@ mod linux {
         /// Tasa de los cuadros del tema actual.
         rate: u32,
         volume: f32,
-        verdict: Option<PathVerdict>,
+        /// Lo que va a la pantalla.
+        report: Option<Report>,
+        /// Hubo un comando: el veredicto se pide sin esperar el segundo.
+        dirty: bool,
         ended: Option<Instant>,
     }
 
@@ -470,6 +529,7 @@ mod linux {
         }
 
         fn handle(&mut self, command: Cmd) -> bool {
+            self.dirty = true;
             match command {
                 Cmd::Quit => return false,
                 Cmd::Load { path, at, volume } => {
@@ -488,7 +548,10 @@ mod linux {
                     }
                 }
                 Cmd::Pause => {
-                    if let Some((_, _, session)) = &mut self.session {
+                    // Una segunda orden de pausa no hace ni dice nada.
+                    if let Some((_, _, session)) = &mut self.session
+                        && session.state() != State::Paused
+                    {
                         match session.pause() {
                             Ok(()) => eprintln!("motor: en pausa, el dispositivo sigue tomado"),
                             Err(e) => eprintln!("motor: no se pudo pausar: {e:?}"),
@@ -496,10 +559,11 @@ mod linux {
                     }
                 }
                 Cmd::Resume => {
-                    if let Some((_, _, session)) = &mut self.session
-                        && let Err(e) = session.resume()
-                    {
-                        eprintln!("motor: no se pudo seguir: {e:?}");
+                    if let Some((_, _, session)) = &mut self.session {
+                        match session.resume() {
+                            Ok(()) => eprintln!("motor: sigue"),
+                            Err(e) => eprintln!("motor: no se pudo seguir: {e:?}"),
+                        }
                     }
                 }
                 Cmd::Stop => {
@@ -514,8 +578,13 @@ mod linux {
 
         /// Eventos, veredicto al log y liberación tras el fin.
         fn observe(&mut self, tick: bool) {
-            let Some((_, _, session)) = &mut self.session else { return };
+            let Some((_, _, session)) = &mut self.session else {
+                self.report = None;
+                return;
+            };
+            let mut dirty = std::mem::take(&mut self.dirty);
             for event in session.take_events() {
+                dirty = true;
                 eprintln!("motor: {event:?}");
                 match event {
                     Event::NaturalEnd => {
@@ -533,16 +602,21 @@ mod linux {
                 }
             }
             // El veredicto alimenta al testigo: se pide aunque no cambie.
-            if tick && session.state() != State::Idle {
-                let verdict = session.verdict();
-                if self.verdict.as_ref() != Some(&verdict) {
-                    eprintln!("motor: veredicto\n{}", verdict.render(Lang::Es));
-                    self.verdict = Some(verdict);
-                }
-            }
             if self.ended.is_some_and(|t| t.elapsed() > RELEASE_AFTER_END) {
                 self.ended = None;
                 session.stop();
+            }
+            if session.state() == State::Idle {
+                self.report = None;
+            } else if tick || dirty {
+                let verdict = session.verdict();
+                if self.report.as_ref().map(|r| &r.verdict) != Some(&verdict) {
+                    eprintln!("motor: veredicto\n{}", verdict.render(Lang::Es));
+                }
+                self.report = Some(Report {
+                    verdict,
+                    fallback: session.resample_fallback(),
+                });
             }
         }
 
@@ -561,6 +635,7 @@ mod linux {
     pub(super) fn run(
         orders: Receiver<(u64, Cmd)>,
         shared: Arc<Mutex<Status>>,
+        screen: Arc<Mutex<Published>>,
         profiles: PathBuf,
         dsd_rate: u32,
     ) {
@@ -574,7 +649,8 @@ mod linux {
             dsd_rate,
             rate: 1,
             volume: 1.0,
-            verdict: None,
+            report: None,
+            dirty: false,
             ended: None,
         };
         let mut seq = 0;
@@ -606,6 +682,11 @@ mod linux {
             worker.observe(tick);
             let status = worker.status(seq);
             *shared.lock().unwrap_or_else(PoisonError::into_inner) = status;
+            let mut published = screen.lock().unwrap_or_else(PoisonError::into_inner);
+            published.seq = seq;
+            if published.report != worker.report {
+                published.report.clone_from(&worker.report);
+            }
         }
         // Al soltar la sesión, el motor libera el dispositivo.
     }

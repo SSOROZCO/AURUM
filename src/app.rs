@@ -1,4 +1,5 @@
 use rodio::Source;
+use crate::panel;
 use crate::db::{PlayerState, TrackDatabase};
 use crate::i18n::{self, Lang};
 use crate::library::LibraryController;
@@ -95,6 +96,8 @@ pub struct App {
     scan_pending: Cell<bool>,
     // Evita abrir dos diálogos de raíz a la vez.
     picking_root: Cell<bool>,
+    // Último veredicto puesto en pantalla y si decía "dispositivo tomado".
+    last_panel: RefCell<(panel::View, bool)>,
 }
 
 impl App {
@@ -130,6 +133,7 @@ impl App {
             library,
             scan_pending: Cell::new(false),
             picking_root: Cell::new(false),
+            last_panel: RefCell::default(),
         }))
     }
 
@@ -606,6 +610,22 @@ impl App {
     }
 
     /// Execute deferred scroll-to-track once layout is ready after startup.
+    /// Lleva el veredicto a la pantalla, en el idioma vigente.
+    fn poll_verdict(&self) {
+        let window = self.window();
+        let lang = Lang::from_u8(window.global::<I18n>().get_lang() as u8);
+        let now = (panel::view(&self.sink.panel(), lang), self.sink.holds_device());
+        if *self.last_panel.borrow() == now {
+            return;
+        }
+        let np = window.global::<NowPlaying>();
+        np.set_verdict_level(now.0.level);
+        np.set_verdict_headline(now.0.headline.as_str().into());
+        np.set_verdict_detail(now.0.detail.as_str().into());
+        np.set_device_held(now.1);
+        *self.last_panel.borrow_mut() = now;
+    }
+
     fn poll_deferred_scroll(&self) {
         let pending = *self.pending_scroll.borrow();
         if pending >= 0 {
@@ -1157,6 +1177,7 @@ impl App {
 
                 app.poll_playback_progress();
                 app.poll_auto_advance();
+                app.poll_verdict();
                 app.poll_deferred_scroll();
                 app.poll_waveform_resize();
 

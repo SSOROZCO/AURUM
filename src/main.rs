@@ -30,6 +30,7 @@ mod alsa_sink;
 mod server_sink;
 #[cfg(target_os = "linux")]
 mod nodes;
+mod panel;
 #[cfg(target_os = "linux")]
 mod registry;
 

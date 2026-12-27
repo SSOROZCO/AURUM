@@ -181,7 +181,7 @@ impl Reason {
 
     pub fn describe_es(self) -> &'static str {
         match self {
-            Self::SharedServer => "sale por PipeWire, no por el DAC",
+            Self::SharedServer => "sale por PipeWire hacia el DAC",
             Self::PlugHw => "el dispositivo es un plugin, no hw:",
             Self::UnknownRate => "no se pudo negociar ninguna tasa",
             Self::Unmeasured => "sin medición de la frecuencia real",
@@ -215,7 +215,7 @@ impl Reason {
 
     pub fn describe_en(self) -> &'static str {
         match self {
-            Self::SharedServer => "routed through PipeWire, not the DAC",
+            Self::SharedServer => "routed through PipeWire to the DAC",
             Self::PlugHw => "device is a plugin, not hw:",
             Self::UnknownRate => "no rate could be negotiated",
             Self::Unmeasured => "no measurement of the real rate",
@@ -350,11 +350,12 @@ impl Finding {
         // `SharedServer` sin detalle es sin nodo. Se arma acá para que salga
         // en el idioma pedido.
         if self.reason == Reason::SharedServer && self.detail.is_none() {
-            let note = match lang {
-                Lang::Es => "sin nodo fijado",
-                Lang::En => "no node pinned",
-            };
-            return format!("{}: {note}", self.reason.describe(lang));
+            // Sin nodo no se sabe adónde va: no se nombra el DAC.
+            return match lang {
+                Lang::Es => "sale por PipeWire: sin nodo fijado",
+                Lang::En => "routed through PipeWire: no node pinned",
+            }
+            .to_string();
         }
         match &self.detail {
             Some(detail) if !detail.is_empty() => {
@@ -1500,11 +1501,11 @@ mod tests {
         let shared = v.findings().iter().find(|x| x.reason == Reason::SharedServer).unwrap();
         assert_eq!(
             shared.describe_es(),
-            "sale por PipeWire, no por el DAC: sin nodo fijado"
+            "sale por PipeWire: sin nodo fijado"
         );
         assert_eq!(
             shared.describe_en(),
-            "routed through PipeWire, not the DAC: no node pinned"
+            "routed through PipeWire: no node pinned"
         );
     }
 

@@ -72,6 +72,11 @@ export global NowPlaying {
     in property <string> sample-rate-text;
     in property <string> channels-text;
     in property <string> year-text;
+    // Veredicto del motor nuevo (ver src/panel.rs). Nivel 0: no se muestra.
+    in property <int> verdict-level;
+    in property <string> verdict-headline;
+    in property <string> verdict-detail;
+    in property <bool> device-held;
 }
 
 export global PlayState {
