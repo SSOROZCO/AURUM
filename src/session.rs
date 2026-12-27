@@ -985,8 +985,7 @@ mod session_tests {
 
     fn caps() -> Caps {
         Caps {
-            formats: vec![SampleFormat::S32Le],
-            rates: RateSet::discrete(&[44_100, 48_000]),
+            formats: Caps::uniform(&[SampleFormat::S32Le], &RateSet::discrete(&[44_100, 48_000])),
             max_channels: 2,
             native_dsd: false,
             degraded_dsd_rates: Vec::new(),
@@ -1009,8 +1008,10 @@ mod session_tests {
         let (ex, exclusive, held) = tap(caps());
         // El servidor acepta también el formato del archivo.
         let mut any = caps();
-        any.formats.push(SampleFormat::S16Le);
-        any.rates = RateSet(vec![RateInterval { min: 8000, max: 192_000, step: 1 }]);
+        any.formats = Caps::uniform(
+            &[SampleFormat::S32Le, SampleFormat::S16Le],
+            &RateSet(vec![RateInterval { min: 8000, max: 192_000, step: 1 }]),
+        );
         let (sv, server, _) = tap(any);
         let session = Session::new(Engine::new(Box::new(ex), Box::new(sv)));
         Rig { session, exclusive, server, pending, held }

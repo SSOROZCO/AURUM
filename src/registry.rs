@@ -12,11 +12,13 @@
 
 use std::path::PathBuf;
 
+use anyhow::Result;
+
 use crate::devices::{OutputDevice, enumerate};
 use crate::hal::{DspState, Policy};
 use crate::nodes::{DumpSource, NodeLookup, PwDump, parse_dump, resolve};
 use crate::probe::PROC_ASOUND;
-use crate::profile::{DeviceKey, DeviceProfile};
+use crate::profile::{DeviceKey, Identity, ProfileStore};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -95,21 +97,29 @@ impl Registry {
 pub struct Route {
     pub policy: Policy,
     pub node: NodeLookup,
+    /// Lo que hay que decirle al usuario sobre el opt-in.
+    pub identity: Identity,
 }
 
-/// El exclusivo sale del perfil y de ningún otro lado. El DSP no es parte del
-/// perfil: lo pone quien llama.
-pub fn route(profile: &DeviceProfile, node: &NodeLookup, dsp: DspState) -> Route {
-    if node.name().is_none() {
-        eprintln!("registry: el servidor va sin NODE=: {node:?}");
+/// El exclusivo sale del perfil guardado, ya comparado con el dispositivo
+/// presente. El DSP no es parte del perfil: lo pone quien llama.
+pub fn route(store: &ProfileStore, entry: &Entry, dsp: DspState) -> Result<Route> {
+    let output = &entry.output;
+    let (profile, identity) = store.load_for(&output.key, output.usbid.as_deref())?;
+    if identity != Identity::Unchanged {
+        eprintln!("registry: {}: {identity:?}", output.key.as_str());
     }
-    Route {
+    if entry.node.name().is_none() {
+        eprintln!("registry: el servidor va sin NODE=: {:?}", entry.node);
+    }
+    Ok(Route {
         policy: Policy {
             dsp,
             exclusive: profile.exclusive,
         },
-        node: node.clone(),
-    }
+        node: entry.node.clone(),
+        identity,
+    })
 }
 
 #[cfg(test)]
@@ -146,14 +156,25 @@ mod tests {
 
     #[test]
     fn the_route_follows_the_profile() {
-        let mut profile = DeviceProfile::default();
-        let off = route(&profile, &NodeLookup::Absent, DspState::default());
+        let (r, _) = registry("route", dump(&[alpha()]));
+        let path = std::env::temp_dir().join(format!("aurum-route-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        let store = ProfileStore::open(path.join("profiles.db")).unwrap();
+        let mut entry = r.find(&DeviceKey::new("Alpha"), 0).unwrap().clone();
+
+        let off = route(&store, &entry, DspState::default()).unwrap();
         assert!(!off.policy.exclusive);
-        assert_eq!((off.node.name(), &off.node), (None, &NodeLookup::Absent));
-        profile.exclusive = true;
-        let on = route(&profile, &NodeLookup::Found("n".into()), DspState::default());
-        assert!(on.policy.exclusive);
-        assert_eq!(on.node.name(), Some("n"));
+        assert_eq!(off.node, entry.node);
+        let usbid = entry.output.usbid.as_deref();
+        store.set_exclusive(&entry.output.key, usbid, true).unwrap();
+        assert!(route(&store, &entry, DspState::default()).unwrap().policy.exclusive);
+
+        entry.output.usbid = Some("1111:2222".into());
+        let other = route(&store, &entry, DspState::default()).unwrap();
+        assert!(!other.policy.exclusive);
+        assert!(matches!(other.identity, Identity::Mismatch { .. }));
+        drop(store);
+        let _ = fs::remove_dir_all(&path);
     }
 
     #[test]

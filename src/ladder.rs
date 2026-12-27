@@ -24,11 +24,16 @@ fn family(rate: u32) -> Option<u32> {
     }
 }
 
-/// Múltiplos de `base` que el dispositivo acepta.
-fn supported(caps: &Caps, base: u32) -> Vec<u32> {
+/// El formato sin pérdida para `bits` entre los que llegan a `rate`.
+fn lossless_at(caps: &Caps, rate: u32, bits: u32) -> Option<SampleFormat> {
+    pick_pcm_format(&caps.formats_at(rate), bits)
+}
+
+/// Múltiplos de `base` a los que llega algún formato sin pérdida.
+fn supported(caps: &Caps, base: u32, bits: u32) -> Vec<u32> {
     (1..=MAX_MULTIPLE)
         .map(|k| k * base)
-        .filter(|&r| caps.rates.contains(r))
+        .filter(|&r| lossless_at(caps, r, bits).is_some())
         .collect()
 }
 
@@ -43,11 +48,11 @@ fn ratio_order(a: u32, b: u32, f: u32) -> std::cmp::Ordering {
 /// Tasa para remuestrear: la más cercana por razón dentro de la familia del
 /// archivo, distinta de la del archivo. Solo cruza de familia si la suya no
 /// tiene ninguna. En empate gana la más alta.
-fn resample_rate(caps: &Caps, file_rate: u32) -> Option<u32> {
-    let mut pool = family(file_rate).map_or_else(Vec::new, |base| supported(caps, base));
+fn resample_rate(caps: &Caps, file_rate: u32, bits: u32) -> Option<u32> {
+    let mut pool = family(file_rate).map_or_else(Vec::new, |base| supported(caps, base, bits));
     if pool.is_empty() {
-        pool = supported(caps, 44_100);
-        pool.extend(supported(caps, 48_000));
+        pool = supported(caps, 44_100, bits);
+        pool.extend(supported(caps, 48_000, bits));
     }
     pool.into_iter()
         .filter(|&r| r != file_rate)
@@ -55,7 +60,7 @@ fn resample_rate(caps: &Caps, file_rate: u32) -> Option<u32> {
 }
 
 /// El formato más ancho que igual pierde bits.
-fn truncating_format(caps: &Caps, bits: u32) -> Option<SampleFormat> {
+fn truncating_format(available: &[SampleFormat], bits: u32) -> Option<SampleFormat> {
     [
         SampleFormat::S32Le,
         SampleFormat::S32Be,
@@ -64,7 +69,7 @@ fn truncating_format(caps: &Caps, bits: u32) -> Option<SampleFormat> {
         SampleFormat::S16Le,
     ]
     .into_iter()
-    .find(|f| f.bits().is_some_and(|b| b < bits) && caps.formats.contains(f))
+    .find(|f| f.bits().is_some_and(|b| b < bits) && available.contains(f))
 }
 
 /// El formato propio del archivo, para entregárselo al servidor.
@@ -94,18 +99,20 @@ pub fn ladder(intent: &Intent, caps: &Caps, policy: &Policy, device: &DevicePath
 
     let mut out = Vec::new();
     if policy.exclusive && !dsd && intent.channels > 0 && intent.channels <= caps.max_channels {
-        let lossless = pick_pcm_format(&caps.formats, bits);
-        let file_rate_ok = caps.rates.contains(intent.file_rate);
-        if let (Some(format), true) = (lossless, file_rate_ok) {
+        // El formato se elige entre los que llegan a la tasa de cada escalón.
+        let at_file = caps.formats_at(intent.file_rate);
+        if let Some(format) = pick_pcm_format(&at_file, bits) {
             out.push(exclusive(RungId::Exact, intent.file_rate, format, None));
         }
         // Solo se remuestrea si el DAC no tiene la tasa del archivo.
-        if let (Some(format), false) = (lossless, file_rate_ok) {
-            if let Some(rate) = resample_rate(caps, intent.file_rate) {
-                out.push(exclusive(RungId::Resampled, rate, format, Some(Resampler::Brugv)));
+        if at_file.is_empty() {
+            if let Some(rate) = resample_rate(caps, intent.file_rate, bits) {
+                if let Some(format) = lossless_at(caps, rate, bits) {
+                    out.push(exclusive(RungId::Resampled, rate, format, Some(Resampler::Brugv)));
+                }
             }
         }
-        if let (Some(format), true) = (truncating_format(caps, bits), file_rate_ok) {
+        if let Some(format) = truncating_format(&at_file, bits) {
             out.push(exclusive(RungId::Truncated, intent.file_rate, format, None));
         }
     }
@@ -124,7 +131,8 @@ pub fn ladder(intent: &Intent, caps: &Caps, policy: &Policy, device: &DevicePath
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hal::{FakeCaps, RateSet};
+    use crate::hal::{FakeCaps, FormatRates, RateSet};
+    use crate::probe::CANONICAL_RATES;
     use crate::verdict::SourceDepth;
     use RungId::*;
     use SampleFormat::*;
@@ -141,8 +149,7 @@ mod tests {
 
     fn caps(formats: &[SampleFormat], rates: &[u32]) -> Caps {
         Caps {
-            formats: formats.to_vec(),
-            rates: RateSet::discrete(rates),
+            formats: Caps::uniform(formats, &RateSet::discrete(rates)),
             ..FakeCaps::q1(true)
         }
     }
@@ -215,6 +222,37 @@ mod tests {
             steps(&intent(96_000, 24), &c),
             [(Truncated, 96_000, S16Le), (Shared, 96_000, S24_3Le)]
         );
+    }
+
+    /// Tasas canónicas hasta `max`.
+    fn upto(format: SampleFormat, max: u32) -> FormatRates {
+        let rates: Vec<u32> = CANONICAL_RATES.iter().copied().filter(|&r| r <= max).collect();
+        FormatRates { format, rates: RateSet::discrete(&rates) }
+    }
+
+    #[test]
+    fn the_format_has_to_reach_the_rate() {
+        let mut c = caps(&[], &[]);
+        c.formats = vec![upto(S24_3Le, 96_000), upto(S32Le, 384_000)];
+        assert_eq!(
+            steps(&intent(192_000, 24), &c),
+            [(Exact, 192_000, S32Le), (Shared, 192_000, S24_3Le)]
+        );
+        assert_eq!(steps(&intent(96_000, 24), &c)[0], (Exact, 96_000, S24_3Le));
+        // Con S16 hasta arriba, truncar queda detrás del escalón sin pérdida.
+        c.formats.push(upto(S16Le, 384_000));
+        assert_eq!(
+            steps(&intent(192_000, 24), &c),
+            [(Exact, 192_000, S32Le), (Truncated, 192_000, S16Le), (Shared, 192_000, S24_3Le)]
+        );
+    }
+
+    #[test]
+    fn resampling_only_looks_at_rates_that_keep_the_bits() {
+        let mut c = caps(&[], &[]);
+        c.formats = vec![upto(S16Le, 88_200), upto(S32Le, 48_000)];
+        assert_eq!(resampled(&intent(176_400, 24), &c), Some(44_100));
+        assert_eq!(resampled(&intent(176_400, 16), &c), Some(88_200));
     }
 
     #[test]

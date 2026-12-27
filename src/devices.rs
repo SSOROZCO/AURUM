@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-use crate::hal::{Caps, DevicePath, RateInterval, RateSet};
-use crate::probe::{Altset, Device, SampleFormat, scan};
+use crate::hal::{Caps, DevicePath, FormatRates, RateInterval, RateSet};
+use crate::probe::{Altset, Device, scan};
 use crate::profile::{DeviceKey, DeviceProfile, RateVerdict};
 
 /// Un PCM de reproducción. La clave del perfil es por tarjeta: los PCM de una
@@ -19,6 +19,8 @@ pub struct OutputDevice {
     pub device: u32,
     pub card_name: String,
     pub path: DevicePath,
+    /// `vendor:product`. `None` si la tarjeta no es USB o no se pudo leer.
+    pub usbid: Option<String>,
     /// `None`: la tarjeta no publica descriptores (no es USB). Capacidad
     /// desconocida.
     pub descriptors: Option<Device>,
@@ -31,10 +33,20 @@ impl OutputDevice {
     }
 }
 
+/// `cardN/usbid`, por ejemplo `2972:0035`. Cualquier otra cosa no sirve.
+fn read_usbid(card: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(card.join("usbid")).ok()?;
+    let id = text.trim().to_ascii_lowercase();
+    let hex = |part: &str| part.len() == 4 && part.chars().all(|c| c.is_ascii_hexdigit());
+    let (vendor, product) = id.split_once(':')?;
+    (hex(vendor) && hex(product)).then_some(id)
+}
+
 pub fn enumerate(root: &Path) -> Vec<OutputDevice> {
     let mut out = Vec::new();
     for card in scan(root) {
         let dir = root.join(format!("card{}", card.index));
+        let usbid = read_usbid(&dir);
         let mut numbers: Vec<u32> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -59,6 +71,7 @@ pub fn enumerate(root: &Path) -> Vec<OutputDevice> {
                 device,
                 card_name: card.name.clone(),
                 path: DevicePath(card.hw_name(device)),
+                usbid: usbid.clone(),
                 descriptors: card.devices.iter().find(|d| d.device == device).cloned(),
             });
         }
@@ -69,35 +82,40 @@ pub fn enumerate(root: &Path) -> Vec<OutputDevice> {
 /// Lo que los descriptores declaran, en la forma que consume la escalera.
 ///
 /// Los altsets DSD no suman formatos ni tasas: las suyas son de portadora, no
-/// PCM. `Caps` es plano, así que junta las tasas de todos los altsets PCM: una
-/// combinación formato-tasa que no exista la rechaza el sink al preparar.
+/// PCM. Cada formato lleva solo las tasas de sus propios altsets.
 pub fn caps(descriptors: &Device, profile: &DeviceProfile) -> Option<Caps> {
     let pcm: Vec<&Altset> = descriptors
         .playback_altsets()
         .filter(|a| a.format.bits().is_some() && a.channels > 0)
         .collect();
 
-    let mut formats: Vec<SampleFormat> = pcm.iter().map(|a| a.format).collect();
-    formats.sort_unstable();
-    formats.dedup();
-
-    let mut rates: Vec<RateInterval> = Vec::new();
+    let mut formats: Vec<FormatRates> = Vec::new();
     for alt in &pcm {
-        rates.extend(alt.rates.discrete.iter().map(|&r| RateInterval::single(r)));
+        let mut rates: Vec<RateInterval> =
+            alt.rates.discrete.iter().map(|&r| RateInterval::single(r)).collect();
         if let Some((min, max)) = alt.rates.range {
             rates.push(RateInterval { min, max, step: 1 });
         }
+        if rates.is_empty() {
+            continue;
+        }
+        match formats.iter_mut().find(|f| f.format == alt.format) {
+            Some(known) => known.rates.0.extend(rates),
+            None => formats.push(FormatRates { format: alt.format, rates: RateSet(rates) }),
+        }
     }
-    rates.sort_unstable_by_key(|i| (i.min, i.max));
-    rates.dedup();
+    formats.sort_unstable_by_key(|f| f.format);
+    for f in &mut formats {
+        f.rates.0.sort_unstable_by_key(|i| (i.min, i.max));
+        f.rates.0.dedup();
+    }
 
     let max_channels = pcm.iter().map(|a| a.channels).max()?;
-    if rates.is_empty() {
+    if formats.is_empty() {
         return None;
     }
     Some(Caps {
         formats,
-        rates: RateSet(rates),
         max_channels,
         native_dsd: descriptors.has_native_dsd(),
         // El probe no las conoce: salen de lo que se midió y guardó.
@@ -107,7 +125,8 @@ pub fn caps(descriptors: &Device, profile: &DeviceProfile) -> Option<Caps> {
             .filter(|(_, v)| **v == RateVerdict::Degraded)
             .map(|(&rate, _)| rate)
             .collect(),
-        // `Momentary freq` solo aparece con audio corriendo: acá no se midió.
+        // Solo lo lee `FakeSink`. `AlsaSink` mide `Momentary freq` del
+        // `stream` en `Running`, y el verde sale del readback de `hw_params`.
         momentary_available: false,
     })
 }
@@ -115,6 +134,7 @@ pub fn caps(descriptors: &Device, profile: &DeviceProfile) -> Option<Caps> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::probe::SampleFormat;
     use std::fs;
     use std::path::PathBuf;
 
@@ -170,6 +190,7 @@ Capture:
         fs::write(root.join("card1/stream0"), STREAM).unwrap();
         fs::write(root.join("card2/stream0"), STREAM).unwrap();
         fs::write(root.join("card3/stream0"), CAPTURE).unwrap();
+        fs::write(root.join("card1/usbid"), "2972:0035\n").unwrap();
         root
     }
 
@@ -182,13 +203,24 @@ Capture:
     }
 
     #[test]
+    fn usbid_is_read_when_it_exists() {
+        let root = proc("usbid");
+        fs::write(root.join("card2/usbid"), "basura\n").unwrap();
+        let ids: Vec<Option<String>> = enumerate(&root).into_iter().map(|d| d.usbid).collect();
+        assert_eq!(ids, [None, Some("2972:0035".to_string()), None]);
+    }
+
+    #[test]
     fn caps_come_from_the_pcm_altsets() {
         let found = enumerate(&proc("caps"));
         let caps = found[1].caps(&DeviceProfile::default()).unwrap();
-        assert_eq!(caps.formats, [SampleFormat::S16Le, SampleFormat::S32Le]);
-        assert!(caps.rates.contains(44_100) && caps.rates.contains(22_050));
+        let formats: Vec<SampleFormat> = caps.formats.iter().map(|f| f.format).collect();
+        assert_eq!(formats, [SampleFormat::S16Le, SampleFormat::S32Le]);
+        assert_eq!(caps.formats_at(44_100), formats);
+        // El rango es de S32: S16 no lo hereda.
+        assert_eq!(caps.formats_at(22_050), [SampleFormat::S32Le]);
         // La portadora DSD y sus 8 canales no son PCM.
-        assert!(!caps.rates.contains(352_800));
+        assert!(!caps.has_rate(352_800));
         assert_eq!(caps.max_channels, 2);
         assert!(caps.native_dsd && !caps.momentary_available);
         assert!(caps.degraded_dsd_rates.is_empty());

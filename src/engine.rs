@@ -555,7 +555,10 @@ mod tests {
         let ex = FakeSink::new(device, FakeCaps::q1(true), exclusive);
         let held = ex.held();
         let server_caps = Caps {
-            formats: vec![SampleFormat::S16Le, SampleFormat::S24_3Le, SampleFormat::S32Le],
+            formats: Caps::uniform(
+                &[SampleFormat::S16Le, SampleFormat::S24_3Le, SampleFormat::S32Le],
+                &FakeCaps::q1(false).formats[0].rates,
+            ),
             ..FakeCaps::q1(false)
         };
         let sv = FakeSink::new(DevicePath("server".into()), server_caps, server);
@@ -737,6 +740,18 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_is_green_from_the_readback_without_any_momentary() {
+        let (mut r, advance) = timed(readings(&[false, false]));
+        assert!(play(&mut r, 16).is_bit_perfect());
+        advance(5_000);
+        let v = r.engine.verdict();
+        assert_eq!(rung(&r), Some(RungId::Exact));
+        assert!(v.is_bit_perfect(), "{v:?}");
+        // Verde, pero se dice que no hubo medición.
+        assert!(v.reasons().contains(&Reason::Unmeasured));
+    }
+
+    #[test]
     fn witness_is_lost_after_the_window_while_running() {
         let (mut r, advance) = timed(readings(&[true, false]));
         assert!(play(&mut r, 16).is_bit_perfect());
@@ -786,7 +801,10 @@ mod tests {
         let busy = Script::new().push(RungId::Exact, Point::Open, fail(SinkErrorKind::Busy));
         let mut r = rig(busy, Script::new());
         let caps = Caps {
-            formats: vec![SampleFormat::S24_3Le],
+            formats: Caps::uniform(
+                &[SampleFormat::S24_3Le],
+                &FakeCaps::q1(true).formats[0].rates,
+            ),
             ..FakeCaps::q1(true)
         };
         let script = Script::new()
@@ -865,10 +883,37 @@ mod tests {
     }
 
     #[test]
+    fn a_format_that_stops_short_does_not_cause_truncation() {
+        let mut r = rig(Script::new(), Script::new());
+        let rates = |hz: &[u32]| RateSet::discrete(hz);
+        let mut caps = FakeCaps::q1(true);
+        caps.formats = Caps::uniform(&[SampleFormat::S24_3Le], &rates(&[96_000]));
+        caps.formats.extend(Caps::uniform(
+            &[SampleFormat::S16Le, SampleFormat::S32Le],
+            &rates(&[96_000, 192_000]),
+        ));
+        r.engine.exclusive = Box::new(Spy {
+            inner: FakeSink::new(
+                DevicePath("hw:CARD=Q1,DEV=0".into()),
+                caps.clone(),
+                Script::new(),
+            ),
+            server: false,
+            log: r.exclusive_log.clone(),
+            wire: r.wire.clone(),
+        });
+        let high = Intent { file_rate: 192_000, ..intent(24) };
+        let v = r.engine.play(&high, &caps, &opted());
+        assert_eq!(rung(&r), Some(RungId::Exact));
+        assert!(v.is_bit_perfect(), "{v:?}");
+        assert!(v.history().is_empty());
+    }
+
+    #[test]
     fn rates_outside_the_device_end_in_the_server() {
         let mut r = rig(Script::new(), Script::new());
         let caps = Caps {
-            rates: RateSet::default(),
+            formats: Caps::uniform(&[SampleFormat::S32Le], &RateSet::default()),
             ..FakeCaps::q1(true)
         };
         r.engine.play(&intent(16), &caps, &opted());

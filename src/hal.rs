@@ -115,14 +115,50 @@ impl RateSet {
     }
 }
 
+/// Las tasas a las que llega un formato.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormatRates {
+    pub format: SampleFormat,
+    pub rates: RateSet,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Caps {
-    pub formats: Vec<SampleFormat>,
-    pub rates: RateSet,
+    pub formats: Vec<FormatRates>,
     pub max_channels: u32,
     pub native_dsd: bool,
     pub degraded_dsd_rates: Vec<u32>,
     pub momentary_available: bool,
+}
+
+impl Caps {
+    /// Todos los formatos con las mismas tasas.
+    pub fn uniform(formats: &[SampleFormat], rates: &RateSet) -> Vec<FormatRates> {
+        formats
+            .iter()
+            .map(|&format| FormatRates { format, rates: rates.clone() })
+            .collect()
+    }
+
+    /// Los formatos que llegan a esta tasa.
+    pub fn formats_at(&self, rate: u32) -> Vec<SampleFormat> {
+        self.formats
+            .iter()
+            .filter(|f| f.rates.contains(rate))
+            .map(|f| f.format)
+            .collect()
+    }
+
+    /// Algún formato llega a la tasa.
+    pub fn has_rate(&self, rate: u32) -> bool {
+        self.formats.iter().any(|f| f.rates.contains(rate))
+    }
+
+    pub fn supports(&self, format: SampleFormat, rate: u32) -> bool {
+        self.formats
+            .iter()
+            .any(|f| f.format == format && f.rates.contains(rate))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -394,10 +430,12 @@ impl FakeCaps {
     /// Q1: solo `S32_LE`, hasta 384k, DSD256 degradado.
     pub fn q1(momentary_available: bool) -> Caps {
         Caps {
-            formats: vec![SampleFormat::S32Le],
-            rates: RateSet::discrete(&[
-                44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000,
-            ]),
+            formats: Caps::uniform(
+                &[SampleFormat::S32Le],
+                &RateSet::discrete(&[
+                    44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000,
+                ]),
+            ),
             max_channels: 2,
             native_dsd: false,
             degraded_dsd_rates: vec![11_289_600],
@@ -480,12 +518,12 @@ impl FakeSink {
         self.check(a.rung, Point::Open)?;
 
         let rate_fault = self.check(a.rung, Point::NegotiateRate)?;
-        if !self.caps.rates.contains(a.rate) {
+        if !self.caps.has_rate(a.rate) {
             return Err(SinkError::new(SinkErrorKind::RateRejected));
         }
         let format_fault = self.check(a.rung, Point::NegotiateFormat)?;
         let dsd_without_native = a.format.is_dsd() && !self.caps.native_dsd;
-        if !self.caps.formats.contains(&a.format)
+        if !self.caps.supports(a.format, a.rate)
             || a.channels == 0
             || a.channels > self.caps.max_channels
             || dsd_without_native
@@ -749,7 +787,7 @@ mod tests {
         assert_eq!(err.kind, SinkErrorKind::RateRejected);
         assert_eq!(FakeCaps::q1(true).degraded_dsd_rates, [11_289_600]);
 
-        let rates = FakeCaps::q1(true).rates;
+        let rates = FakeCaps::q1(true).formats[0].rates.clone();
         assert_eq!(rates.nearest(44_100), Some(44_100));
         assert_eq!(rates.nearest(768_000), Some(384_000));
         assert_eq!(rates.nearest(46_050), Some(48_000));

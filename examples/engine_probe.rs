@@ -181,11 +181,10 @@ mod linux {
 
     fn server() -> FakeServer {
         let caps = crate::hal::Caps {
-            formats: vec![
-                SampleFormat::S16Le,
-                SampleFormat::S24_3Le,
-                SampleFormat::S32Le,
-            ],
+            formats: crate::hal::Caps::uniform(
+                &[SampleFormat::S16Le, SampleFormat::S24_3Le, SampleFormat::S32Le],
+                &FakeCaps::q1(false).formats[0].rates,
+            ),
             ..FakeCaps::q1(false)
         };
         FakeServer(FakeSink::new(
