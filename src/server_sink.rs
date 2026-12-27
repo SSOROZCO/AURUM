@@ -6,9 +6,7 @@
 //! del `hw_params`, el estado y el `stream` del dispositivo en `/proc`.
 #![allow(dead_code)]
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use alsa::pcm::{Access, HwParams, PCM, State};
 use alsa::{Direction, ValueOr};
@@ -101,46 +99,48 @@ fn running_device(card: &Path, preferred: u32) -> Option<u32> {
     others.into_iter().find(|&d| running_status(card, d))
 }
 
-const NODE_VAR: &str = "PIPEWIRE_NODE";
-
-/// `PIPEWIRE_NODE` es del proceso entero: fijarla, abrir y restaurarla va de
-/// a uno.
-static OPENING: Mutex<()> = Mutex::new(());
-
-/// `PIPEWIRE_NODE` mientras dura una apertura: con nodo, ese; sin nodo, nada,
-/// aunque viniera heredado. Al soltarla vuelve lo que había. Se crea y se
-/// suelta con `OPENING` tomado.
-struct NodeEnv {
-    previous: Option<OsString>,
-}
-
-impl NodeEnv {
-    fn set(node: Option<&str>) -> Self {
-        let previous = std::env::var_os(NODE_VAR);
-        write_node(node.map(OsString::from));
-        Self { previous }
+/// Los PCM a probar. El nodo va en el nombre. `plug` exige el esclavo entre
+/// comillas: sin ellas ALSA lee `pipewire:NODE` como un parámetro suyo.
+fn server_pcms(node: Option<&str>) -> [String; 2] {
+    match node {
+        None => SERVER_PCMS.map(String::from),
+        Some(n) => [
+            format!("pipewire:NODE={n}"),
+            format!("plug:SLAVE=\"pipewire:NODE={n}\""),
+        ],
     }
 }
 
-impl Drop for NodeEnv {
-    fn drop(&mut self) {
-        write_node(self.previous.take());
-    }
+/// El nodo tiene que llegar a ALSA tal cual. `=` y la coma parten los
+/// argumentos, las comillas y la barra cambian el texto y un espacio inicial
+/// se pierde.
+fn nameable(node: &str) -> bool {
+    !node.is_empty()
+        && !node.contains(|c: char| {
+            c.is_control() || c.is_whitespace() || matches!(c, ',' | '\'' | '"' | '\\' | '=')
+        })
 }
 
-/// Solo escribe si hay algo que cambiar.
-fn write_node(value: Option<OsString>) {
-    if std::env::var_os(NODE_VAR) == value {
-        return;
-    }
-    // SAFETY: `OPENING` ordena a los sinks de servidor, no al resto del
-    // proceso. Ningún otro código de AURUM escribe el entorno.
-    unsafe {
-        match value {
-            Some(v) => std::env::set_var(NODE_VAR, v),
-            None => std::env::remove_var(NODE_VAR),
+/// Abre el primer PCM que exista. Solo `Gone` pasa al siguiente.
+fn open_first(names: &[String]) -> Result<PCM, SinkError> {
+    let mut last = SinkError::new(SinkErrorKind::OpenFailed);
+    for name in names {
+        match PCM::new(name, Direction::Playback, true) {
+            Ok(pcm) => return Ok(pcm),
+            Err(e) => {
+                eprintln!("server_sink: {name}: {e}");
+                last = failed(Stage::Open, e);
+                if last.kind != SinkErrorKind::Gone {
+                    break;
+                }
+            }
         }
     }
+    // Falta el plugin o el servidor: no es que "desapareció" el DAC.
+    Err(SinkError {
+        kind: SinkErrorKind::OpenFailed,
+        ..last
+    })
 }
 
 struct Open {
@@ -187,38 +187,15 @@ impl ServerSink {
     }
 
     fn open_pcm(&self) -> Result<PCM, SinkError> {
-        // Un nodo que no se puede fijar es un error, no "sin nodo".
-        if self.node.as_deref().is_some_and(|n| n.contains('\0')) {
+        // Un nodo que no se puede nombrar es un error, no "sin nodo".
+        if self.node.as_deref().is_some_and(|n| !nameable(n)) {
             return Err(SinkError::new(SinkErrorKind::OpenFailed)
-                .noted("el nombre del nodo tiene un carácter nulo"));
+                .noted("el nombre del nodo no se puede pasar a ALSA"));
         }
-        // El plugin lee la variable al abrir y se queda con una copia. Se
-        // sueltan al revés: primero se restaura, después el candado.
-        let _one = OPENING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _env = NodeEnv::set(self.node.as_deref());
-        let names: Vec<&str> = match &self.pcm_name {
-            Some(name) => vec![name.as_str()],
-            None => SERVER_PCMS.to_vec(),
-        };
-        let mut last = SinkError::new(SinkErrorKind::OpenFailed);
-        for name in names {
-            match PCM::new(name, Direction::Playback, true) {
-                Ok(pcm) => return Ok(pcm),
-                Err(e) => {
-                    eprintln!("server_sink: {name}: {e}");
-                    last = failed(Stage::Open, e);
-                    // Solo si el PCM no existe se prueba el siguiente.
-                    if last.kind != SinkErrorKind::Gone {
-                        break;
-                    }
-                }
-            }
+        match &self.pcm_name {
+            Some(name) => open_first(std::slice::from_ref(name)),
+            None => open_first(&server_pcms(self.node.as_deref())),
         }
-        // Falta el plugin o el servidor: no es que "desapareció" el DAC.
-        Err(SinkError {
-            kind: SinkErrorKind::OpenFailed,
-            ..last
-        })
     }
 
     /// Con qué nombre espera el cerrador los cierres de este sink: por
@@ -486,62 +463,35 @@ mod tests {
         sink.stop();
     }
 
-    fn opening() -> std::sync::MutexGuard<'static, ()> {
-        OPENING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn node_var() -> Option<OsString> {
-        std::env::var_os(NODE_VAR)
+    #[test]
+    fn the_node_goes_in_the_pcm_name() {
+        assert_eq!(server_pcms(None), ["pipewire", "plug:pipewire"]);
+        assert_eq!(
+            server_pcms(Some("alsa_output.usb-Q1")),
+            [
+                "pipewire:NODE=alsa_output.usb-Q1",
+                "plug:SLAVE=\"pipewire:NODE=alsa_output.usb-Q1\"",
+            ]
+        );
     }
 
     #[test]
-    fn an_inherited_node_is_hidden_while_opening_and_restored() {
-        let _one = opening();
-        let original = node_var();
-        write_node(Some("heredado".into()));
-        {
-            let _env = NodeEnv::set(None);
-            assert_eq!(node_var(), None);
+    fn a_node_that_cannot_be_named_is_an_error() {
+        let bad = ["", "a\0b", "a,b", "a'b", "a\"b", "a\\b", "a=b", "a b", " ab", "a\nb"];
+        for node in bad {
+            let node_name = Some(node.to_string());
+            let mut sink = ServerSink::new(DevicePath(Q1.into()), node_name).with_pcm("null");
+            let error = sink.prepare(&attempt(Target::Server)).unwrap_err();
+            assert_eq!(error.kind, SinkErrorKind::OpenFailed, "{node:?}");
         }
-        assert_eq!(node_var(), Some("heredado".into()));
-        write_node(original);
+        assert!(nameable("alsa_output.usb-FiiO_Q1-00.analog-stereo"));
     }
 
     #[test]
-    fn a_pinned_node_lasts_only_while_opening() {
-        let _one = opening();
-        let original = node_var();
-        for previous in [None, Some(OsString::from("heredado"))] {
-            write_node(previous.clone());
-            {
-                let _env = NodeEnv::set(Some("elegido"));
-                assert_eq!(node_var(), Some("elegido".into()));
-            }
-            assert_eq!(node_var(), previous);
-        }
-        write_node(original);
-    }
-
-    #[test]
-    fn preparing_leaves_the_environment_as_it_was() {
-        let before = {
-            let _one = opening();
-            node_var()
-        };
-        for pcm in ["null", "aurum_no_existe"] {
-            let node = Some("elegido".to_string());
-            let mut sink = ServerSink::new(DevicePath(Q1.into()), node).with_pcm(pcm);
-            assert_eq!(sink.prepare(&attempt(Target::Server)).is_ok(), pcm == "null");
-            let _one = opening();
-            assert_eq!(node_var(), before, "{pcm}");
-        }
-    }
-
-    #[test]
-    fn a_node_that_cannot_be_set_is_an_error() {
-        let node = Some("mal\0nodo".to_string());
-        let mut sink = ServerSink::new(DevicePath(Q1.into()), node).with_pcm("null");
-        let error = sink.prepare(&attempt(Target::Server)).unwrap_err();
+    fn a_missing_pcm_falls_to_the_next_name() {
+        let missing = "aurum_no_existe".to_string();
+        assert!(open_first(&[missing.clone(), "null".to_string()]).is_ok());
+        let error = open_first(&[missing]).err().unwrap();
         assert_eq!(error.kind, SinkErrorKind::OpenFailed);
     }
 

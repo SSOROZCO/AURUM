@@ -188,7 +188,11 @@ mod linux {
             depth: SourceDepth::Integer(24),
             lossy: false,
         };
-        engine.play(&intent, &FakeCaps::q1(true), &Policy::default())
+        let policy = Policy {
+            exclusive: true,
+            ..Policy::default()
+        };
+        engine.play(&intent, &FakeCaps::q1(true), &policy)
     }
 
     fn print_verdict(label: &str, engine: &Engine, v: &PathVerdict) {

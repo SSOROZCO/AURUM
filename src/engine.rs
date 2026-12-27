@@ -389,8 +389,15 @@ mod tests {
         }
     }
 
+    fn opted() -> Policy {
+        Policy {
+            exclusive: true,
+            ..Policy::default()
+        }
+    }
+
     fn play(r: &mut Rig, bits: u32) -> PathVerdict {
-        r.engine.play(&intent(bits), &FakeCaps::q1(true), &Policy::default())
+        r.engine.play(&intent(bits), &FakeCaps::q1(true), &opted())
     }
 
     fn fail(kind: SinkErrorKind) -> Fault {
@@ -420,7 +427,7 @@ mod tests {
         let mut r = rig(Script::new(), Script::new());
         let mut high = intent(24);
         high.file_rate = 705_600;
-        let v = r.engine.play(&high, &FakeCaps::q1(true), &Policy::default());
+        let v = r.engine.play(&high, &FakeCaps::q1(true), &opted());
         assert_eq!(rung(&r), Some(RungId::Resampled));
         assert_eq!(r.engine.attempt().map(|a| a.rate), Some(352_800));
         assert_eq!(v.severity(), Severity::NotBitPerfect);
@@ -638,7 +645,7 @@ mod tests {
             dsd_rate: Some(2_822_400),
             ..intent(1)
         };
-        let v = r.engine.play(&dsd, &FakeCaps::q1(true), &Policy::default());
+        let v = r.engine.play(&dsd, &FakeCaps::q1(true), &opted());
         assert_eq!(rung(&r), Some(RungId::Shared));
         r.engine.write(&SourceBlock::F32(&[0.0, 0.0])).unwrap();
         for v in [v, r.engine.verdict()] {
@@ -651,13 +658,24 @@ mod tests {
     }
 
     #[test]
+    fn without_opt_in_hw_is_untouched_and_history_is_clean() {
+        // Si se intentara Exact, este Busy quedaría en el historial.
+        let script = Script::new().push(RungId::Exact, Point::Open, fail(SinkErrorKind::Busy));
+        let mut r = rig(script, Script::new());
+        let v = r.engine.play(&intent(24), &FakeCaps::q1(true), &Policy::default());
+        assert_eq!(rung(&r), Some(RungId::Shared));
+        assert!(r.exclusive_log.lock().unwrap().is_empty());
+        assert!(v.history().is_empty());
+    }
+
+    #[test]
     fn rates_outside_the_device_end_in_the_server() {
         let mut r = rig(Script::new(), Script::new());
         let caps = Caps {
             rates: RateSet::default(),
             ..FakeCaps::q1(true)
         };
-        r.engine.play(&intent(16), &caps, &Policy::default());
+        r.engine.play(&intent(16), &caps, &opted());
         assert_eq!(rung(&r), Some(RungId::Shared));
         assert!(r.exclusive_log.lock().unwrap().is_empty());
     }

@@ -93,7 +93,7 @@ pub fn ladder(intent: &Intent, caps: &Caps, policy: &Policy, device: &DevicePath
     let dsd = intent.dsd_rate.is_some();
 
     let mut out = Vec::new();
-    if !dsd && intent.channels > 0 && intent.channels <= caps.max_channels {
+    if policy.exclusive && !dsd && intent.channels > 0 && intent.channels <= caps.max_channels {
         let lossless = pick_pcm_format(&caps.formats, bits);
         let file_rate_ok = caps.rates.contains(intent.file_rate);
         if let (Some(format), true) = (lossless, file_rate_ok) {
@@ -147,9 +147,16 @@ mod tests {
         }
     }
 
+    fn opted() -> Policy {
+        Policy {
+            exclusive: true,
+            ..Policy::default()
+        }
+    }
+
     fn steps(intent: &Intent, caps: &Caps) -> Vec<(RungId, u32, SampleFormat)> {
         let device = DevicePath("hw:CARD=Q1,DEV=0".into());
-        ladder(intent, caps, &Policy::default(), &device)
+        ladder(intent, caps, &opted(), &device)
             .iter()
             .map(|a| (a.rung, a.rate, a.format))
             .collect()
@@ -226,13 +233,38 @@ mod tests {
     #[test]
     fn shared_goes_to_the_server_and_the_rest_to_the_device() {
         let device = DevicePath("hw:CARD=Q1,DEV=0".into());
-        let all = ladder(&intent(44_100, 16), &FakeCaps::q1(true), &Policy::default(), &device);
+        let all = ladder(&intent(44_100, 16), &FakeCaps::q1(true), &opted(), &device);
         for a in all {
             match a.rung {
                 Shared => assert_eq!(a.target, Target::Server),
                 _ => assert_eq!(a.target, Target::Exclusive(device.clone())),
             }
         }
+    }
+
+    #[test]
+    fn without_opt_in_there_is_only_shared() {
+        let device = DevicePath("hw:CARD=Q1,DEV=0".into());
+        // Casos que con opt-in darían Exact, Resampled y Truncated.
+        let cases = [
+            (intent(44_100, 24), FakeCaps::q1(true)),
+            (intent(705_600, 24), FakeCaps::q1(true)),
+            (intent(96_000, 24), caps(&[S16Le], &[96_000])),
+        ];
+        for (i, c) in cases {
+            let all = ladder(&i, &c, &Policy::default(), &device);
+            assert_eq!(all.len(), 1);
+            assert_eq!((all[0].rung, &all[0].target), (Shared, &Target::Server));
+        }
+    }
+
+    #[test]
+    fn opt_in_enables_the_exclusive_rungs() {
+        let rungs: Vec<_> = steps(&intent(96_000, 32), &caps(&[S32Le, S16Le], &[96_000]))
+            .iter()
+            .map(|s| s.0)
+            .collect();
+        assert_eq!(rungs, [Exact, Truncated, Shared]);
     }
 
     #[test]

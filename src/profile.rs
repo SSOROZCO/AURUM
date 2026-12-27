@@ -90,6 +90,35 @@ pub struct DeviceProfile {
     pub dop: BTreeMap<u32, RateVerdict>,
     pub notes: String,
     pub updated_at: i64,
+    /// Opt-in del exclusivo. Va al final: bincode depende del orden.
+    pub exclusive: bool,
+}
+
+/// Registro anterior al opt-in.
+#[derive(Serialize, Deserialize)]
+struct ProfileV1 {
+    dsd_native: BTreeMap<u32, RateVerdict>,
+    dop: BTreeMap<u32, RateVerdict>,
+    notes: String,
+    updated_at: i64,
+}
+
+fn decode(bytes: &[u8]) -> Result<DeviceProfile> {
+    match bincode::serde::decode_from_slice::<DeviceProfile, _>(bytes, BINCODE_CONFIG) {
+        Ok((profile, _)) => Ok(profile),
+        // Le falta el último campo: registro viejo, exclusivo apagado.
+        Err(bincode::error::DecodeError::UnexpectedEnd { .. }) => {
+            let (old, _) = bincode::serde::decode_from_slice::<ProfileV1, _>(bytes, BINCODE_CONFIG)?;
+            Ok(DeviceProfile {
+                dsd_native: old.dsd_native,
+                dop: old.dop,
+                notes: old.notes,
+                updated_at: old.updated_at,
+                exclusive: false,
+            })
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 impl DeviceProfile {
@@ -127,8 +156,7 @@ impl ProfileStore {
         let Some(value) = self.profiles.get(key.as_str().as_bytes())? else {
             return Ok(None);
         };
-        let (profile, _) = bincode::serde::decode_from_slice::<DeviceProfile, _>(&value, BINCODE_CONFIG)?;
-        Ok(Some(profile))
+        Ok(Some(decode(&value)?))
     }
 
     /// Perfil vacío si no existe; nunca falla por ausencia.
@@ -152,6 +180,13 @@ impl ProfileStore {
     pub fn set_dop_verdict(&self, key: &DeviceKey, dsd_rate: u32, v: RateVerdict) -> Result<()> {
         let mut profile = self.get_or_default(key)?;
         profile.dop.insert(dsd_rate, v);
+        profile.updated_at = now_secs();
+        self.put(key, &profile)
+    }
+
+    pub fn set_exclusive(&self, key: &DeviceKey, on: bool) -> Result<()> {
+        let mut profile = self.get_or_default(key)?;
+        profile.exclusive = on;
         profile.updated_at = now_secs();
         self.put(key, &profile)
     }
@@ -289,6 +324,36 @@ mod tests {
         let key = DeviceKey::new("Q1");
         s.set_native_verdict(&key, 22_579_200, RateVerdict::Unsupported).unwrap();
         assert!(!s.get_or_default(&key).unwrap().allows_native(22_579_200));
+    }
+
+    #[test]
+    fn exclusive_is_off_until_enabled_and_survives_reopen() {
+        let dir = TempDir::new("profile-exclusive");
+        let q1 = DeviceKey::new("Q1");
+        {
+            let s = store(&dir);
+            assert!(!s.get_or_default(&q1).unwrap().exclusive);
+            s.set_exclusive(&q1, true).unwrap();
+            s.persist().unwrap();
+        }
+        let s = store(&dir);
+        assert!(s.get_or_default(&q1).unwrap().exclusive);
+        assert!(!s.get_or_default(&DeviceKey::new("DAC2")).unwrap().exclusive);
+    }
+
+    #[test]
+    fn old_records_decode_with_exclusive_off() {
+        let old = ProfileV1 {
+            dsd_native: BTreeMap::from([(2_822_400, RateVerdict::Degraded)]),
+            dop: BTreeMap::new(),
+            notes: "viejo".into(),
+            updated_at: 7,
+        };
+        let bytes = bincode::serde::encode_to_vec(&old, BINCODE_CONFIG).unwrap();
+        let profile = decode(&bytes).unwrap();
+        assert!(!profile.exclusive);
+        assert_eq!(profile.native_verdict(2_822_400), RateVerdict::Degraded);
+        assert_eq!((profile.notes.as_str(), profile.updated_at), ("viejo", 7));
     }
 
     #[test]

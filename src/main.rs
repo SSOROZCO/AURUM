@@ -45,7 +45,19 @@ fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// Un `PIPEWIRE_NODE` heredado pisa a `pipewire:NODE=` y saca el audio por
+/// otro DAC. Solo se llama antes de que exista otro hilo.
+fn drop_inherited_node() {
+    if let Some(value) = std::env::var_os("PIPEWIRE_NODE") {
+        // SAFETY: es lo primero de `main`; el proceso todavía tiene un hilo.
+        unsafe { std::env::remove_var("PIPEWIRE_NODE") };
+        eprintln!("AURUM: se ignora PIPEWIRE_NODE heredado: {value:?}");
+    }
+}
+
 fn main() -> Result<()> {
+    drop_inherited_node();
+
     let backend = i_slint_backend_winit::Backend::builder()
         .with_window_attributes_hook(|attrs| {
             attrs.with_theme(Some(i_slint_backend_winit::winit::window::Theme::Dark))

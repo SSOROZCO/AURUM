@@ -137,6 +137,9 @@ pub struct DspState {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Policy {
     pub dsp: DspState,
+    /// El usuario habilitó el exclusivo para este dispositivo. Apagado, la
+    /// escalera no toca `hw:`.
+    pub exclusive: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
