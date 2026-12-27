@@ -28,6 +28,10 @@ i-slint-backend-winit = "1"
 [target.'cfg(target_os = "linux")'.dependencies]
 souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] }
 
+# Solo para examples/alsa_probe.rs; la misma versión que ya trae cpal.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+alsa = "0.11.0"
+
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 souvlaki = { version = "0.8", default-features = false }
 
