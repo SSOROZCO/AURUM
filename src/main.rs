@@ -14,6 +14,8 @@ mod waveform;
 mod probe;
 mod verdict;
 mod profile;
+mod packer;
+mod hal;
 
 use anyhow::Result;
 use app::App;
