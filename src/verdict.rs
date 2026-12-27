@@ -397,6 +397,8 @@ pub struct Facts {
     pub rate_degraded: bool,
     /// La tasa medida no se mantiene. Condición medida, no evento.
     pub rate_unstable: bool,
+    /// Cortes contados en la ruta viva. Medición, no evento.
+    pub xruns: u64,
     /// El códec del archivo tiene pérdida. Único disparador de `LossySource`.
     pub lossy_codec: bool,
     /// Fallos de los intentos, cada uno con su detalle. Van al historial.
@@ -431,6 +433,7 @@ impl Default for Facts {
             eq_bands: 0,
             rate_degraded: false,
             rate_unstable: false,
+            xruns: 0,
             lossy_codec: false,
             failures: Vec::new(),
             witness_lost: false,
@@ -641,6 +644,9 @@ pub fn assess(facts: &Facts) -> PathVerdict {
     }
     if facts.rate_unstable {
         push(Finding::new(Reason::RateUnstable));
+    }
+    if facts.xruns > 0 {
+        push(Finding::with_detail(Reason::Xrun, facts.xruns.to_string()));
     }
     // Profundidad: se decide por bits significativos, nunca por variante.
     // S24_LE y S32_LE rellenan exacto igual; lo que cambia es el empaquetado.
@@ -1420,5 +1426,25 @@ mod tests {
         assert_eq!(v.severity(), Severity::Degraded);
         assert_eq!(v.reasons(), &[Reason::Unmeasured]);
         assert!(!v.render(Lang::Es).trim().is_empty());
+    }
+
+    // --- xruns contados ---
+
+    #[test]
+    fn zero_xruns_does_not_paint() {
+        assert_eq!(Facts::default().xruns, 0);
+        let v = assess(&Facts::default());
+        assert!(v.is_bit_perfect());
+        assert!(!v.reasons().contains(&Reason::Xrun));
+    }
+
+    #[test]
+    fn counted_xruns_are_red_with_detail() {
+        let mut f = Facts::default();
+        f.xruns = 3;
+        let v = assess(&f);
+        assert_eq!(v.severity(), Severity::NotBitPerfect);
+        assert_eq!(v.reasons(), &[Reason::Xrun]);
+        assert_eq!(v.findings()[0].detail.as_deref(), Some("3"));
     }
 }
