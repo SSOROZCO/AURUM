@@ -186,17 +186,56 @@ pub enum SinkErrorKind {
 pub struct SinkError {
     pub kind: SinkErrorKind,
     pub errno: Option<i32>,
+    /// La llamada que falló.
+    pub call: Option<&'static str>,
+    /// Lo que hay que saber para leer el error.
+    pub note: Option<&'static str>,
+    /// Lo que el hardware dejó puesto en lugar de lo pedido.
+    pub got: Option<Got>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Got {
+    Rate(u32),
+    Format(SampleFormat),
 }
 
 impl SinkError {
     pub fn new(kind: SinkErrorKind) -> Self {
-        Self { kind, errno: None }
+        Self {
+            kind,
+            errno: None,
+            call: None,
+            note: None,
+            got: None,
+        }
     }
 
     pub fn with_errno(kind: SinkErrorKind, errno: i32) -> Self {
         Self {
-            kind,
             errno: Some(errno),
+            ..Self::new(kind)
+        }
+    }
+
+    pub fn during(self, call: &'static str) -> Self {
+        Self {
+            call: Some(call),
+            ..self
+        }
+    }
+
+    pub fn noted(self, note: &'static str) -> Self {
+        Self {
+            note: Some(note),
+            ..self
+        }
+    }
+
+    pub fn got(self, got: Got) -> Self {
+        Self {
+            got: Some(got),
+            ..self
         }
     }
 
@@ -214,14 +253,25 @@ impl SinkError {
             SinkErrorKind::FormatRejected => Reason::FormatRejected,
             SinkErrorKind::Xrun => return None,
         };
-        let errno = self.errno.map(|n| format!("errno {n}"));
-        let detail = match (self.kind, errno) {
-            (SinkErrorKind::ReleaseTimeout { waited_ms }, Some(e)) => {
-                Some(format!("{waited_ms} ms, {e}"))
-            }
-            (SinkErrorKind::ReleaseTimeout { waited_ms }, None) => Some(format!("{waited_ms} ms")),
-            (_, errno) => errno,
+        let waited = match self.kind {
+            SinkErrorKind::ReleaseTimeout { waited_ms } => Some(format!("{waited_ms} ms")),
+            _ => None,
         };
+        let got = self.got.map(|g| match g {
+            Got::Rate(hz) => format!("salió {hz} Hz"),
+            Got::Format(f) => format!("salió {}", f.as_str()),
+        });
+        let parts: Vec<String> = [
+            waited,
+            self.errno.map(|n| format!("errno {n}")),
+            self.call.map(str::to_string),
+            self.note.map(str::to_string),
+            got,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let detail = (!parts.is_empty()).then(|| parts.join(", "));
         Some(Failure { reason, detail })
     }
 }
@@ -422,7 +472,7 @@ impl FakeSink {
     }
 }
 
-fn block_matches(block: &SampleBlock<'_>, format: SampleFormat) -> bool {
+pub fn block_matches(block: &SampleBlock<'_>, format: SampleFormat) -> bool {
     match block {
         SampleBlock::S16(_) => format == SampleFormat::S16Le,
         SampleBlock::S24In32(_) => format == SampleFormat::S24Le,
