@@ -20,12 +20,17 @@ mod ladder;
 mod engine;
 mod session;
 mod decode;
+mod devices;
 mod ring;
 mod resample;
 #[cfg(target_os = "linux")]
 mod alsa_sink;
 #[cfg(target_os = "linux")]
 mod server_sink;
+#[cfg(target_os = "linux")]
+mod nodes;
+#[cfg(target_os = "linux")]
+mod registry;
 
 use anyhow::Result;
 use app::App;

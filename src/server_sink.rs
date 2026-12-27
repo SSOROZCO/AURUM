@@ -115,7 +115,7 @@ fn server_pcms(node: Option<&str>) -> [String; 2] {
 /// El nodo tiene que llegar a ALSA tal cual. `=` y la coma parten los
 /// argumentos, las comillas y la barra cambian el texto y un espacio inicial
 /// se pierde.
-fn nameable(node: &str) -> bool {
+pub(crate) fn nameable(node: &str) -> bool {
     !node.is_empty()
         && !node.contains(|c: char| {
             c.is_control() || c.is_whitespace() || matches!(c, ',' | '\'' | '"' | '\\' | '=')

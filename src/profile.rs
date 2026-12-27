@@ -184,11 +184,13 @@ impl ProfileStore {
         self.put(key, &profile)
     }
 
+    /// Persiste en el momento: el opt-in no espera al cierre.
     pub fn set_exclusive(&self, key: &DeviceKey, on: bool) -> Result<()> {
         let mut profile = self.get_or_default(key)?;
         profile.exclusive = on;
         profile.updated_at = now_secs();
-        self.put(key, &profile)
+        self.put(key, &profile)?;
+        self.persist()
     }
 
     pub fn forget(&self, key: &DeviceKey) -> Result<()> {
@@ -354,6 +356,30 @@ mod tests {
         assert!(!profile.exclusive);
         assert_eq!(profile.native_verdict(2_822_400), RateVerdict::Degraded);
         assert_eq!((profile.notes.as_str(), profile.updated_at), ("viejo", 7));
+    }
+
+    #[test]
+    fn set_exclusive_upgrades_an_old_record_and_reads_back() {
+        let dir = TempDir::new("profile-upgrade");
+        let s = store(&dir);
+        let key = DeviceKey::new("Q1");
+        let old = ProfileV1 {
+            dsd_native: BTreeMap::from([(2_822_400, RateVerdict::Degraded)]),
+            dop: BTreeMap::new(),
+            notes: "viejo".into(),
+            updated_at: 7,
+        };
+        let bytes = bincode::serde::encode_to_vec(&old, BINCODE_CONFIG).unwrap();
+        s.profiles.insert(key.as_str().as_bytes(), bytes).unwrap();
+        assert!(!s.get_or_default(&key).unwrap().exclusive);
+        for on in [true, false, true] {
+            s.set_exclusive(&key, on).unwrap();
+            assert_eq!(s.get_or_default(&key).unwrap().exclusive, on);
+        }
+        drop(s);
+        let profile = store(&dir).get_or_default(&key).unwrap();
+        assert!(profile.exclusive);
+        assert_eq!(profile.native_verdict(2_822_400), RateVerdict::Degraded);
     }
 
     #[test]
