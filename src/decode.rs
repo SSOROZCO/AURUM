@@ -382,6 +382,20 @@ impl TrackDecoder {
         self.lost_frames
     }
 
+    /// Cuadro donde empieza el próximo bloque. Un hueco por paquetes perdidos
+    /// solo se conoce al decodificar lo que sigue: tras `next_block`, el
+    /// bloque entregado termina acá.
+    pub fn position(&self) -> u64 {
+        match self.pending {
+            Some(from) => {
+                let samples = self.buffers.block(self.layout, 0).len();
+                let held = samples / self.info.channels as usize;
+                self.position - (held - from) as u64
+            }
+            None => self.position,
+        }
+    }
+
     fn frames_at(&self, ts: u64) -> u64 {
         let (num, den) = self.ticks;
         (u128::from(ts) * u128::from(num) / u128::from(den.max(1))) as u64
@@ -858,6 +872,65 @@ mod tests {
         assert!(got.len() < s.len());
         assert_eq!(&got[..BLOCK * 2], &s[..BLOCK * 2]);
         assert_eq!(&got[got.len() - BLOCK * 2..], &s[BLOCK * 6..]);
+    }
+
+    /// Cuadros del próximo bloque estéreo.
+    fn next_frames(d: &mut TrackDecoder) -> u64 {
+        d.next_block().unwrap().map_or(0, |b| b.len() as u64 / 2)
+    }
+
+    #[test]
+    fn position_follows_what_was_delivered() {
+        let s = samples(16, 10_000);
+        let file = Temp::new("pos.wav", &wav(1, 16, &pcm_bytes(&s, 16)));
+        let mut d = TrackDecoder::open(&file.0).unwrap();
+        // El primer bloque ya está decodificado, pero sin entregar.
+        assert_eq!(d.position(), 0);
+        let first = next_frames(&mut d);
+        assert_eq!(d.position(), first);
+        let second = next_frames(&mut d);
+        assert_eq!(d.position(), first + second);
+    }
+
+    #[test]
+    fn position_after_a_seek_is_the_target() {
+        let s = samples(16, 10_000);
+        let file = Temp::new("pos.flac", &flac(16, &s));
+        let mut d = TrackDecoder::open(&file.0).unwrap();
+        for target in [4_097u64, 1, 9_999, 0] {
+            d.seek(target).unwrap();
+            assert_eq!(d.position(), target);
+            let got = next_frames(&mut d);
+            assert_eq!(d.position(), target + got);
+        }
+        d.seek(10_000).unwrap();
+        assert_eq!(d.position(), 10_000);
+    }
+
+    #[test]
+    fn position_accounts_for_lost_packets() {
+        let s = samples(16, BLOCK * 4);
+        let mut bytes = flac(16, &s);
+        let frame = (bytes.len() - 42) / 4;
+        bytes[42 + frame + frame / 2] ^= 0xFF;
+        let file = Temp::new("pos-damaged.flac", &bytes);
+        let mut d = TrackDecoder::open(&file.0).unwrap();
+        let (mut end, mut gap) = (0, false);
+        loop {
+            let block: Vec<i32> = match d.next_block().unwrap() {
+                Some(SourceBlock::S16(b)) => b.iter().map(|&v| i32::from(v)).collect(),
+                Some(other) => panic!("{other:?}"),
+                None => break,
+            };
+            let start = d.position() - block.len() as u64 / 2;
+            assert!(start >= end);
+            gap |= start > end;
+            // Las muestras son las del cuadro que `position` dice.
+            assert_eq!(block, s[start as usize * 2..d.position() as usize * 2]);
+            end = d.position();
+        }
+        assert!(gap);
+        assert_eq!(end, BLOCK as u64 * 4);
     }
 
     #[test]

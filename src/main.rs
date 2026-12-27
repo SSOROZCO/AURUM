@@ -19,6 +19,7 @@ mod hal;
 mod ladder;
 mod engine;
 mod decode;
+mod ring;
 #[cfg(target_os = "linux")]
 mod alsa_sink;
 #[cfg(target_os = "linux")]
