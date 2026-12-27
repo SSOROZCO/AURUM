@@ -506,6 +506,28 @@ pub fn parse_hw_params(text: &str) -> Option<Negotiated> {
     Some(Negotiated { format, rate, channels, period_size, buffer_size })
 }
 
+/// Lo que el `hw_params` de un dispositivo informa. `None`: no está.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeviceParams {
+    pub rate: Option<u32>,
+    pub format: Option<SampleFormat>,
+}
+
+/// Como `parse_hw_params`, pero sin descartar todo si falta la tasa. Un
+/// dispositivo cerrado (`closed`) no informa nada.
+pub fn parse_device_hw_params(text: &str) -> DeviceParams {
+    let mut out = DeviceParams::default();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("format:") {
+            out.format = Some(SampleFormat::parse(rest));
+        } else if let Some(rest) = line.strip_prefix("rate:") {
+            out.rate = rest.split_whitespace().next().and_then(|r| r.parse().ok());
+        }
+    }
+    out
+}
+
 /// Frecuencia real que el kernel está clockeando, del `Momentary freq` de
 /// `stream0`. Es la prueba de nivel 3: lo que el DAC efectivamente recibe.
 pub fn parse_momentary_freq(text: &str) -> Option<f64> {
@@ -917,5 +939,13 @@ buffer_size: 16384
         use SampleFormat::*;
         assert_eq!(pick_pcm_format_lossy(&[S16Le, S24Le], 32), Some(S24Le));
         assert_eq!(pick_pcm_format_lossy(&[S24_3Le, S24Le], 32), Some(S24Le));
+    }
+
+    #[test]
+    fn parses_device_hw_params_and_closed() {
+        let p = parse_device_hw_params("access: MMAP_INTERLEAVED\nformat: S32_LE\nrate: 48000 (48000/1)\n");
+        assert_eq!(p.rate, Some(48_000));
+        assert_eq!(p.format, Some(SampleFormat::S32Le));
+        assert_eq!(parse_device_hw_params("closed\n"), DeviceParams::default());
     }
 }

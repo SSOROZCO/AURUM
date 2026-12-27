@@ -36,12 +36,12 @@ const ESTRPIPE: i32 = 86;
 
 /// Unos 23 ms a 44,1k: cada cuánto despierta el que escribe. El Q1 lo
 /// concedió exacto.
-const PERIOD: Frames = 1_024;
+pub const PERIOD: Frames = 1_024;
 /// Ocho períodos, unos 186 ms a 44,1k de margen contra un corte. A tasas altas
 /// el mismo número de cuadros dura menos.
-const BUFFER: Frames = 8_192;
+pub const BUFFER: Frames = 8_192;
 /// Diez veces lo que tardó el `close` medido.
-const CLOSE_WAIT_LIMIT: Duration = Duration::from_secs(2);
+pub const CLOSE_WAIT_LIMIT: Duration = Duration::from_secs(2);
 /// Sin un solo cuadro aceptado en este tiempo, el dispositivo no consume.
 const STALL_LIMIT: Duration = Duration::from_secs(2);
 const WAIT_MS: u32 = 100;
@@ -82,12 +82,12 @@ pub fn sink_error(stage: Stage, call: &'static str, errno: i32) -> SinkError {
 }
 
 /// Imprime el error de ALSA tal cual y lo traduce.
-fn failed(stage: Stage, error: alsa::Error) -> SinkError {
+pub fn failed(stage: Stage, error: alsa::Error) -> SinkError {
     eprintln!("alsa_sink: {stage:?}: {error}");
     sink_error(stage, error.func(), error.errno())
 }
 
-fn alsa_format(format: SampleFormat) -> Option<Format> {
+pub fn alsa_format(format: SampleFormat) -> Option<Format> {
     match format {
         SampleFormat::S16Le => Some(Format::S16LE),
         SampleFormat::S24Le => Some(Format::S24LE),
@@ -98,7 +98,7 @@ fn alsa_format(format: SampleFormat) -> Option<Format> {
     }
 }
 
-fn sample_format(format: Format) -> SampleFormat {
+pub fn sample_format(format: Format) -> SampleFormat {
     [
         SampleFormat::S16Le,
         SampleFormat::S24Le,
@@ -133,7 +133,7 @@ fn check_readback(rate: u32, format: SampleFormat, got: &Prepared) -> Result<(),
     }
 }
 
-fn sample_bytes(format: SampleFormat) -> usize {
+pub fn sample_bytes(format: SampleFormat) -> usize {
     match format {
         SampleFormat::S16Le => 2,
         SampleFormat::S24_3Le => 3,
@@ -145,7 +145,7 @@ type Job = Box<dyn FnOnce() + Send>;
 type Pending = Arc<(Mutex<HashMap<String, usize>>, Condvar)>;
 
 /// Un hilo, una cola, y la cuenta de cierres pendientes por dispositivo.
-struct Closer {
+pub struct Closer {
     queue: Sender<(String, Job)>,
     pending: Pending,
 }
@@ -182,7 +182,7 @@ impl Closer {
         Self { queue, pending }
     }
 
-    fn close(&self, key: &str, job: impl FnOnce() + Send + 'static) {
+    pub fn close(&self, key: &str, job: impl FnOnce() + Send + 'static) {
         {
             let mut map = self.pending.0.lock().unwrap_or_else(PoisonError::into_inner);
             *map.entry(key.to_string()).or_insert(0) += 1;
@@ -195,7 +195,7 @@ impl Closer {
     }
 
     /// `false` si a `limit` todavía queda un cierre pendiente de `key`.
-    fn wait(&self, key: &str, limit: Duration) -> bool {
+    pub fn wait(&self, key: &str, limit: Duration) -> bool {
         let (map, done) = &*self.pending;
         let map = map.lock().unwrap_or_else(PoisonError::into_inner);
         let (map, _) = done
@@ -205,9 +205,115 @@ impl Closer {
     }
 }
 
-fn closer() -> &'static Closer {
+pub fn closer() -> &'static Closer {
     static CLOSER: OnceLock<Closer> = OnceLock::new();
     CLOSER.get_or_init(Closer::spawn)
+}
+
+/// Escribe todos los bytes, esperando al dispositivo. Cuenta los cortes y
+/// devuelve las muestras que entraron.
+pub fn write_frames(
+    pcm: &PCM,
+    format: SampleFormat,
+    channels: usize,
+    bytes: &[u8],
+    xruns: &mut u64,
+) -> Result<Written, SinkError> {
+    let frame = sample_bytes(format) * channels;
+    let (mut done, mut stuck) = (0usize, 0u32);
+    let mut progress = Instant::now();
+    let mut fatal = None;
+
+    while done < bytes.len() {
+        let result = pcm.io_bytes().writei(&bytes[done..]);
+        let error = match result {
+            Ok(0) => None,
+            Ok(frames) => {
+                done += frames * frame;
+                stuck = 0;
+                progress = Instant::now();
+                continue;
+            }
+            Err(e) => Some(e),
+        };
+        match error.map(|e| (e.errno(), e)) {
+            // Búfer lleno: se espera al dispositivo.
+            None | Some((EAGAIN, _)) => {
+                // Un error de `wait` lo vuelve a dar el próximo `writei`.
+                if let Err(e) = pcm.wait(Some(WAIT_MS)) {
+                    eprintln!("alsa_sink: wait: {e}");
+                }
+            }
+            Some((errno @ (EPIPE | ESTRPIPE), e)) => {
+                if errno == EPIPE {
+                    *xruns += 1;
+                    eprintln!("alsa_sink: corte {} ({e}); repreparo", *xruns);
+                } else {
+                    eprintln!("alsa_sink: suspendido ({e}); repreparo");
+                }
+                stuck += 1;
+                if let Err(e) = pcm.prepare() {
+                    fatal = Some(failed(Stage::Write, e));
+                    break;
+                }
+                if stuck > MAX_STUCK_XRUNS {
+                    fatal = Some(sink_error(Stage::Write, "snd_pcm_writei", errno));
+                    break;
+                }
+            }
+            Some((_, e)) => {
+                fatal = Some(failed(Stage::Write, e));
+                break;
+            }
+        }
+        if progress.elapsed() > STALL_LIMIT {
+            eprintln!("alsa_sink: el dispositivo no consume");
+            // Lo que ya entró se informa; si no entró nada, es un error.
+            if done == 0 {
+                fatal = Some(
+                    SinkError::new(SinkErrorKind::OpenFailed)
+                        .during("snd_pcm_writei")
+                        .noted("el dispositivo no consume"),
+                );
+            }
+            break;
+        }
+    }
+
+    let samples = done / sample_bytes(format);
+    match fatal {
+        Some(error) => Err(error),
+        None => Ok(Written { samples }),
+    }
+}
+
+/// Espera a que suene lo que queda, en un PCM sin bloqueo.
+pub fn drain_pcm(pcm: &PCM, rate: u32) -> Result<(), SinkError> {
+    let queued = Duration::from_secs_f64(BUFFER as f64 / f64::from(rate.max(1)));
+    let started = Instant::now();
+    // Sin bloqueo, `drain` contesta EAGAIN y sigue por su cuenta.
+    match pcm.drain() {
+        Ok(()) => return Ok(()),
+        Err(e) if e.errno() == EAGAIN => {}
+        // El búfer ya se vació solo: no queda nada por sonar.
+        Err(e) if e.errno() == EPIPE => {
+            eprintln!("alsa_sink: drain: {e}; el búfer ya estaba vacío");
+            return Ok(());
+        }
+        Err(e) => return Err(failed(Stage::Control, e)),
+    }
+    while pcm.state() == State::Draining {
+        if started.elapsed() > queued + STALL_LIMIT {
+            return Err(SinkError::new(SinkErrorKind::OpenFailed)
+                .during("snd_pcm_drain")
+                .noted("no terminó a tiempo"));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if pcm.state() == State::Disconnected {
+        return Err(sink_error(Stage::Control, "snd_pcm_drain", ENODEV));
+    }
+    Ok(())
 }
 
 /// El PCM abierto y lo que se pidió.
@@ -227,7 +333,7 @@ pub struct AlsaSink {
     xruns: u64,
 }
 
-fn not_open(call: &'static str) -> SinkError {
+pub fn not_open(call: &'static str) -> SinkError {
     SinkError::with_errno(SinkErrorKind::OpenFailed, EBADFD)
         .during(call)
         .noted("no hay un PCM preparado")
@@ -264,7 +370,7 @@ fn negotiate(pcm: &PCM, format: Format, attempt: &Attempt) -> alsa::Result<Prepa
 }
 
 /// Manda el PCM al hilo cerrador.
-fn release(device: &str, pcm: PCM) {
+pub fn release(device: &str, pcm: PCM) {
     closer().close(device, move || {
         // Sin configurar no hay nada que cortar: `drop` daría EBADFD.
         if pcm.state() != State::Open
@@ -295,72 +401,8 @@ impl AlsaSink {
 
     fn write_bytes(&mut self, bytes: &[u8]) -> Result<Written, SinkError> {
         let open = self.open.as_ref().ok_or_else(|| not_open("write"))?;
-        let frame = sample_bytes(open.format) * open.channels;
-        let (mut done, mut stuck) = (0usize, 0u32);
-        let mut progress = Instant::now();
-        let mut fatal = None;
-
-        while done < bytes.len() {
-            let result = open.pcm.io_bytes().writei(&bytes[done..]);
-            let error = match result {
-                Ok(0) => None,
-                Ok(frames) => {
-                    done += frames * frame;
-                    stuck = 0;
-                    progress = Instant::now();
-                    continue;
-                }
-                Err(e) => Some(e),
-            };
-            match error.map(|e| (e.errno(), e)) {
-                // Búfer lleno: se espera al dispositivo.
-                None | Some((EAGAIN, _)) => {
-                    // Un error de `wait` lo vuelve a dar el próximo `writei`.
-                    if let Err(e) = open.pcm.wait(Some(WAIT_MS)) {
-                        eprintln!("alsa_sink: wait: {e}");
-                    }
-                }
-                Some((errno @ (EPIPE | ESTRPIPE), e)) => {
-                    if errno == EPIPE {
-                        self.xruns += 1;
-                        eprintln!("alsa_sink: corte {} ({e}); repreparo", self.xruns);
-                    } else {
-                        eprintln!("alsa_sink: suspendido ({e}); repreparo");
-                    }
-                    stuck += 1;
-                    if let Err(e) = open.pcm.prepare() {
-                        fatal = Some(failed(Stage::Write, e));
-                        break;
-                    }
-                    if stuck > MAX_STUCK_XRUNS {
-                        fatal = Some(sink_error(Stage::Write, "snd_pcm_writei", errno));
-                        break;
-                    }
-                }
-                Some((_, e)) => {
-                    fatal = Some(failed(Stage::Write, e));
-                    break;
-                }
-            }
-            if progress.elapsed() > STALL_LIMIT {
-                eprintln!("alsa_sink: el dispositivo no consume");
-                // Lo que ya entró se informa; si no entró nada, es un error.
-                if done == 0 {
-                    fatal = Some(
-                        SinkError::new(SinkErrorKind::OpenFailed)
-                            .during("snd_pcm_writei")
-                            .noted("el dispositivo no consume"),
-                    );
-                }
-                break;
-            }
-        }
-
-        let samples = done / sample_bytes(open.format);
-        match fatal {
-            Some(error) => Err(self.lose_if_gone(error)),
-            None => Ok(Written { samples }),
-        }
+        write_frames(&open.pcm, open.format, open.channels, bytes, &mut self.xruns)
+            .map_err(|e| self.lose_if_gone(e))
     }
 }
 
@@ -499,35 +541,7 @@ impl PcmSink for AlsaSink {
     fn drain(&mut self) -> Result<(), SinkError> {
         self.resume()?;
         let open = self.open.as_ref().ok_or_else(|| not_open("drain"))?;
-        let queued = Duration::from_secs_f64(BUFFER as f64 / f64::from(open.rate.max(1)));
-        let started = Instant::now();
-        // Sin bloqueo, `drain` contesta EAGAIN y sigue por su cuenta.
-        match open.pcm.drain() {
-            Ok(()) => return Ok(()),
-            Err(e) if e.errno() == EAGAIN => {}
-            // El búfer ya se vació solo: no queda nada por sonar.
-            Err(e) if e.errno() == EPIPE => {
-                eprintln!("alsa_sink: drain: {e}; el búfer ya estaba vacío");
-                return Ok(());
-            }
-            Err(e) => {
-                let error = failed(Stage::Control, e);
-                return Err(self.lose_if_gone(error));
-            }
-        }
-        while open.pcm.state() == State::Draining {
-            if started.elapsed() > queued + STALL_LIMIT {
-                return Err(SinkError::new(SinkErrorKind::OpenFailed)
-                    .during("snd_pcm_drain")
-                    .noted("no terminó a tiempo"));
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        if open.pcm.state() == State::Disconnected {
-            let error = sink_error(Stage::Control, "snd_pcm_drain", ENODEV);
-            return Err(self.lose_if_gone(error));
-        }
-        Ok(())
+        drain_pcm(&open.pcm, open.rate).map_err(|e| self.lose_if_gone(e))
     }
 
     /// Vuelve al instante: el `close` lo hace el hilo cerrador. Sin `drain`.
@@ -539,6 +553,12 @@ impl PcmSink for AlsaSink {
 
     fn xruns(&self) -> u64 {
         self.xruns
+    }
+
+    fn running(&mut self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|o| o.pcm.state() == State::Running)
     }
 }
 

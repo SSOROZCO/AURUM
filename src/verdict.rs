@@ -331,6 +331,15 @@ impl Finding {
     }
 
     pub fn render_line(&self, lang: Lang) -> String {
+        // `SharedServer` sin detalle es sin nodo. Se arma acá para que salga
+        // en el idioma pedido.
+        if self.reason == Reason::SharedServer && self.detail.is_none() {
+            let note = match lang {
+                Lang::Es => "sin nodo fijado",
+                Lang::En => "no node pinned",
+            };
+            return format!("{}: {note}", self.reason.describe(lang));
+        }
         match &self.detail {
             Some(detail) if !detail.is_empty() => {
                 format!("{}: {}", self.reason.describe(lang), detail)
@@ -407,6 +416,8 @@ pub struct Facts {
     pub witness_lost: bool,
     /// La fuente viajó en flotante hasta la salida.
     pub source_through_float: bool,
+    /// Nodo del servidor compartido, si se eligió uno. Detalle de `SharedServer`.
+    pub server_node: Option<String>,
 }
 
 impl Default for Facts {
@@ -438,6 +449,7 @@ impl Default for Facts {
             failures: Vec::new(),
             witness_lost: false,
             source_through_float: false,
+            server_node: None,
         }
     }
 }
@@ -574,7 +586,10 @@ pub fn assess(facts: &Facts) -> PathVerdict {
         push(Finding::new(Reason::PlugHw));
     }
     if !facts.exclusive {
-        push(Finding::new(Reason::SharedServer));
+        push(match &facts.server_node {
+            Some(node) => Finding::with_detail(Reason::SharedServer, node.clone()),
+            None => Finding::new(Reason::SharedServer),
+        });
     }
     if facts.carrier_rate == 0 {
         push(Finding::new(Reason::UnknownRate));
@@ -1446,5 +1461,32 @@ mod tests {
         assert_eq!(v.severity(), Severity::NotBitPerfect);
         assert_eq!(v.reasons(), &[Reason::Xrun]);
         assert_eq!(v.findings()[0].detail.as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn shared_server_without_a_node_says_so() {
+        let mut f = Facts::default();
+        f.exclusive = false;
+        let v = assess(&f);
+        let shared = v.findings().iter().find(|x| x.reason == Reason::SharedServer).unwrap();
+        assert_eq!(
+            shared.describe_es(),
+            "sale por PipeWire, no por el DAC: sin nodo fijado"
+        );
+        assert_eq!(
+            shared.describe_en(),
+            "routed through PipeWire, not the DAC: no node pinned"
+        );
+    }
+
+    #[test]
+    fn shared_server_detail_is_the_node_when_there_is_one() {
+        let mut f = Facts::default();
+        f.exclusive = false;
+        assert_eq!(assess(&f).findings()[0].detail, None);
+        f.server_node = Some("alsa_output.usb-Q1".into());
+        let v = assess(&f);
+        assert_eq!(v.findings()[0].reason, Reason::SharedServer);
+        assert_eq!(v.findings()[0].detail.as_deref(), Some("alsa_output.usb-Q1"));
     }
 }

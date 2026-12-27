@@ -276,6 +276,17 @@ impl SinkError {
     }
 }
 
+/// Lo que el dispositivo real dice de un flujo que sale por un servidor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerEvidence {
+    /// Corre a la tasa pedida.
+    Matches,
+    /// Corre a otra tasa: el servidor remuestrea.
+    Resampled(u32),
+    /// No se pudo leer.
+    Unreadable,
+}
+
 pub trait PcmSink: Send {
     fn device(&self) -> &DevicePath;
     fn prepare(&mut self, attempt: &Attempt) -> Result<Prepared, SinkError>;
@@ -286,6 +297,21 @@ pub trait PcmSink: Send {
     fn drain(&mut self) -> Result<(), SinkError>;
     fn stop(&mut self);
     fn xruns(&self) -> u64;
+
+    /// El flujo propio está en `Running`.
+    fn running(&mut self) -> bool {
+        true
+    }
+
+    /// Solo los sinks de servidor la dan.
+    fn evidence(&mut self) -> Option<ServerEvidence> {
+        None
+    }
+
+    /// Nodo del servidor elegido, si se eligió uno.
+    fn server_node(&self) -> Option<&str> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -302,6 +328,11 @@ pub enum Point {
     Resume,
     Drain,
     PartialWrite,
+    /// Evidencia del dispositivo: `Hz(Some)` es la tasa a la que corre,
+    /// `Hz(None)` no se puede leer y `Pass` no hay evidencia.
+    DeviceHw,
+    /// Estado del flujo: `Hz(None)` es que no está en `Running`.
+    DeviceStream,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -566,6 +597,21 @@ impl PcmSink for FakeSink {
 
     fn xruns(&self) -> u64 {
         self.xruns
+    }
+
+    fn running(&mut self) -> bool {
+        let Some(open) = self.open else { return false };
+        !open.paused && self.faults.next(open.rung, Point::DeviceStream) != Fault::Hz(None)
+    }
+
+    fn evidence(&mut self) -> Option<ServerEvidence> {
+        let open = self.open?;
+        match self.faults.next(open.rung, Point::DeviceHw) {
+            Fault::Hz(Some(hz)) if hz as u32 == open.rate => Some(ServerEvidence::Matches),
+            Fault::Hz(Some(hz)) => Some(ServerEvidence::Resampled(hz as u32)),
+            Fault::Hz(None) => Some(ServerEvidence::Unreadable),
+            _ => None,
+        }
     }
 }
 

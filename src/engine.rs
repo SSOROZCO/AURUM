@@ -9,8 +9,11 @@
 //! intento ganador (`attempt().rate`).
 #![allow(dead_code)]
 
+use std::time::{Duration, Instant};
+
 use crate::hal::{
-    Attempt, Caps, Intent, PcmSink, Policy, Prepared, SinkError, SinkErrorKind, Target, Written,
+    Attempt, Caps, Intent, PcmSink, Policy, Prepared, ServerEvidence, SinkError, SinkErrorKind,
+    Target, Written,
 };
 use crate::ladder::ladder;
 use crate::packer::{Packer, SampleBlock, SourceBlock, ramp};
@@ -19,6 +22,37 @@ use crate::verdict::{
 };
 
 const RAMP_STEPS: u32 = 4096;
+
+/// Cada cuánto se espera que se pida el veredicto.
+const WITNESS_INTERVAL: Duration = Duration::from_secs(1);
+
+/// El testigo de la medición, por tiempo. Una vez perdido no vuelve.
+#[derive(Default)]
+struct Witness {
+    /// Desde cuándo corre la ventana: última lectura buena o entrada a
+    /// `Running`. `None` fuera de `Running`.
+    since: Option<Instant>,
+    had_reading: bool,
+    lost: bool,
+}
+
+impl Witness {
+    fn observe(&mut self, now: Instant, running: bool, reading: bool) {
+        if !running {
+            self.since = None;
+            return;
+        }
+        let since = *self.since.get_or_insert(now);
+        if reading {
+            self.had_reading = true;
+            self.since = Some(now);
+        } else if self.had_reading && now.duration_since(since) > 2 * WITNESS_INTERVAL {
+            self.lost = true;
+        }
+    }
+}
+
+type Clock = Box<dyn Fn() -> Instant + Send>;
 
 /// La ruta viva.
 struct Active {
@@ -29,8 +63,7 @@ struct Active {
     policy: Policy,
     native_dsd: bool,
     paused: bool,
-    /// Alguna vez hubo medición: si después falta, se perdió el testigo.
-    measured: bool,
+    witness: Witness,
     through_float: bool,
 }
 
@@ -39,6 +72,7 @@ pub struct Engine {
     server: Box<dyn PcmSink>,
     active: Option<Active>,
     failures: Vec<Failure>,
+    clock: Clock,
 }
 
 /// Rampa del mismo tipo de bloque que va a entregar una fuente así.
@@ -80,7 +114,14 @@ impl Engine {
             server,
             active: None,
             failures: Vec::new(),
+            clock: Box::new(Instant::now),
         }
+    }
+
+    /// Otro reloj, para probar ventanas sin dormir.
+    pub fn with_clock(mut self, clock: impl Fn() -> Instant + Send + 'static) -> Self {
+        self.clock = Box::new(clock);
+        self
     }
 
     /// El intento que ganó, si hay ruta viva.
@@ -110,7 +151,7 @@ impl Engine {
                         policy: policy.clone(),
                         native_dsd: caps.native_dsd,
                         paused: false,
-                        measured: false,
+                        witness: Witness::default(),
                         through_float: false,
                     });
                     break;
@@ -130,9 +171,26 @@ impl Engine {
             Target::Server => (&mut self.server, false),
         };
         let measured_rate = sink.momentary_hz();
-        active.measured |= measured_rate.is_some();
-        // En pausa no hay frecuencia que leer: eso no es perder el testigo.
-        let witness_lost = active.measured && measured_rate.is_none() && !active.paused;
+        // Ni la pausa ni el fin de tema cuentan contra el testigo.
+        let running = !active.paused && sink.running();
+        active
+            .witness
+            .observe((self.clock)(), running, measured_rate.is_some());
+        let evidence = if exclusive { None } else { sink.evidence() };
+        let asked = active.attempt.rate;
+        // Por servidor manda lo que dice el dispositivo, no el readback del
+        // plug. Si remuestrea, la portadora es la del dispositivo y así el
+        // veredicto muestra las dos tasas.
+        let (carrier_rate, negotiated_rate, written_format) = match evidence {
+            None => (asked, active.prepared.rate, active.prepared.format),
+            Some(ServerEvidence::Matches) => (asked, Some(asked), Some(active.attempt.format)),
+            Some(ServerEvidence::Resampled(hz)) => (hz, Some(hz), Some(active.attempt.format)),
+            // Sin contenedor confirmado: `Unmeasured` bloquea el verde.
+            Some(ServerEvidence::Unreadable) => (asked, Some(asked), None),
+        };
+        let server_node = (!exclusive)
+            .then(|| sink.server_node().map(str::to_string))
+            .flatten();
         let dsp = &active.policy.dsp;
         let dsd = active.intent.dsd_rate.is_some();
         // El PCM que sale de un DSD no tiene "bits de origen": comparar contra
@@ -145,13 +203,13 @@ impl Engine {
             exclusive,
             // Al servidor lo señala `exclusive`; no es además un plugin.
             hw_device: !exclusive || sink.device().0.starts_with("hw:"),
-            carrier_rate: active.attempt.rate,
+            carrier_rate,
             file_rate: active.intent.file_rate,
             dsd_rate: active.intent.dsd_rate,
             source_depth,
-            negotiated_rate: active.prepared.rate,
+            negotiated_rate,
             measured_rate,
-            written_format: active.prepared.format,
+            written_format,
             dsd_source: dsd,
             dsd_output: if dsd { DsdOutput::Pcm } else { DsdOutput::None },
             native_dsd_available: active.native_dsd,
@@ -165,7 +223,8 @@ impl Engine {
             xruns: sink.xruns(),
             lossy_codec: active.intent.lossy,
             failures: self.failures.clone(),
-            witness_lost,
+            witness_lost: active.witness.lost,
+            server_node,
             source_through_float: active.through_float && !dsd,
         })
     }
@@ -205,6 +264,8 @@ impl Engine {
         match result {
             Ok(()) => {
                 active.paused = paused;
+                // Al volver a `Running` la ventana arranca de cero.
+                active.witness.since = None;
                 Ok(())
             }
             Err(error) => Err(self.fail_route(error)),
@@ -284,6 +345,12 @@ mod tests {
         }
         fn xruns(&self) -> u64 {
             self.inner.xruns()
+        }
+        fn running(&mut self) -> bool {
+            self.inner.running()
+        }
+        fn evidence(&mut self) -> Option<ServerEvidence> {
+            self.inner.evidence()
         }
     }
 
@@ -441,16 +508,118 @@ mod tests {
         assert!(!r.held.load(Ordering::SeqCst));
     }
 
-    #[test]
-    fn lost_witness_blocks_green() {
-        let script = Script::new()
-            .push(RungId::Exact, Point::Momentary, Fault::Pass)
-            .push(RungId::Exact, Point::Momentary, Fault::Hz(None));
+    /// Un motor con el reloj en la mano: `advance` lo adelanta.
+    fn timed(script: Script) -> (Rig, impl Fn(u64)) {
         let mut r = rig(script, Script::new());
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let seen = Arc::clone(&now);
+        r.engine = r.engine.with_clock(move || *seen.lock().unwrap());
+        (r, move |ms| *now.lock().unwrap() += Duration::from_millis(ms))
+    }
+
+    /// Lecturas de momentary en orden: `true` hay, `false` falta.
+    fn readings(pattern: &[bool]) -> Script {
+        pattern.iter().fold(Script::new(), |s, &ok| {
+            let fault = if ok { Fault::Pass } else { Fault::Hz(None) };
+            s.push(RungId::Exact, Point::Momentary, fault)
+        })
+    }
+
+    #[test]
+    fn witness_survives_a_short_absence() {
+        let (mut r, advance) = timed(readings(&[true, false]));
+        play(&mut r, 16);
+        advance(1_900);
+        let v = r.engine.verdict();
+        assert!(v.is_bit_perfect(), "{v:?}");
+    }
+
+    #[test]
+    fn witness_is_lost_after_the_window_while_running() {
+        let (mut r, advance) = timed(readings(&[true, false]));
         assert!(play(&mut r, 16).is_bit_perfect());
+        advance(2_001);
         let v = r.engine.verdict();
         assert_eq!(v.severity(), Severity::Degraded);
         assert!(v.reasons().contains(&Reason::Unmeasured));
+    }
+
+    #[test]
+    fn pause_and_a_stopped_stream_do_not_lose_the_witness() {
+        let script = readings(&[true, false, false, false])
+            .push(RungId::Exact, Point::DeviceStream, Fault::Pass)
+            .push(RungId::Exact, Point::DeviceStream, Fault::Pass)
+            .push(RungId::Exact, Point::DeviceStream, Fault::Hz(None));
+        let (mut r, advance) = timed(script);
+        play(&mut r, 16);
+        r.engine.pause().unwrap();
+        advance(5_000);
+        assert!(r.engine.verdict().is_bit_perfect());
+        r.engine.resume().unwrap();
+        // La ventana arranca al volver, no en la última lectura.
+        assert!(r.engine.verdict().is_bit_perfect());
+        advance(5_000);
+        // El flujo ya no está en Running: fin de tema.
+        assert!(r.engine.verdict().is_bit_perfect());
+    }
+
+    #[test]
+    fn a_lost_witness_never_turns_green_again_but_can_contradict() {
+        let script = readings(&[true, false, true])
+            .push(RungId::Exact, Point::Momentary, Fault::Hz(Some(48_000.0)));
+        let (mut r, advance) = timed(script);
+        play(&mut r, 16);
+        advance(2_500);
+        assert!(!r.engine.verdict().is_bit_perfect());
+        let back = r.engine.verdict();
+        assert_eq!(back.severity(), Severity::Degraded);
+        let other = r.engine.verdict();
+        assert_eq!(other.severity(), Severity::NotBitPerfect);
+        assert!(other.reasons().contains(&Reason::Resampled));
+    }
+
+    /// Motor que cayó en `Shared`, con la evidencia que da el dispositivo y
+    /// un servidor que además mide a esa misma tasa.
+    fn shared(evidence: Fault) -> PathVerdict {
+        let busy = Script::new().push(RungId::Exact, Point::Open, fail(SinkErrorKind::Busy));
+        let mut r = rig(busy, Script::new());
+        let caps = Caps {
+            formats: vec![SampleFormat::S24_3Le],
+            ..FakeCaps::q1(true)
+        };
+        let script = Script::new()
+            .push(RungId::Shared, Point::DeviceHw, evidence)
+            .push(RungId::Shared, Point::Momentary, evidence);
+        r.engine.server = Box::new(Spy {
+            inner: FakeSink::new(DevicePath("server".into()), caps, script),
+            server: true,
+            log: r.server_log.clone(),
+        });
+        play(&mut r, 24)
+    }
+
+    #[test]
+    fn server_that_matches_paints_only_shared() {
+        let v = shared(Fault::Hz(Some(44_100.0)));
+        assert_eq!(v.reasons(), &[Reason::SharedServer]);
+        assert_eq!(v.severity(), Severity::Degraded);
+    }
+
+    #[test]
+    fn server_that_resamples_is_red_with_both_rates() {
+        let v = shared(Fault::Hz(Some(48_000.0)));
+        assert_eq!(v.severity(), Severity::NotBitPerfect);
+        let f = v.findings().iter().find(|f| f.reason == Reason::Resampled).unwrap();
+        assert_eq!(f.detail.as_deref(), Some("44100 → 48000 Hz"));
+        assert!(v.reasons().contains(&Reason::SharedServer));
+    }
+
+    #[test]
+    fn server_that_cannot_be_read_adds_unmeasured() {
+        let v = shared(Fault::Hz(None));
+        assert_eq!(v.reasons(), &[Reason::SharedServer, Reason::Unmeasured]);
+        let u = v.findings().iter().find(|f| f.reason == Reason::Unmeasured).unwrap();
+        assert_eq!(u.severity(), Severity::Degraded);
     }
 
     #[test]

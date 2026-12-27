@@ -20,6 +20,8 @@ mod ladder;
 mod engine;
 #[cfg(target_os = "linux")]
 mod alsa_sink;
+#[cfg(target_os = "linux")]
+mod server_sink;
 
 use anyhow::Result;
 use app::App;

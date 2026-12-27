@@ -115,6 +115,9 @@ mod linux {
         fn xruns(&self) -> u64 {
             self.inner.xruns()
         }
+        fn running(&mut self) -> bool {
+            self.inner.running()
+        }
     }
 
     /// `FakeSink` solo acepta destinos exclusivos: acá hace de servidor.
@@ -151,6 +154,9 @@ mod linux {
         }
         fn xruns(&self) -> u64 {
             self.0.xruns()
+        }
+        fn running(&mut self) -> bool {
+            self.0.running()
         }
     }
 
