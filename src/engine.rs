@@ -18,7 +18,7 @@ use crate::hal::{
 use crate::ladder::ladder;
 use crate::packer::{Packer, SampleBlock, SourceBlock, ramp};
 use crate::verdict::{
-    DsdOutput, Facts, Failure, PathVerdict, SourceDepth, assess, assess_exhausted,
+    DsdOutput, Facts, Failure, PathVerdict, Reason, SourceDepth, assess, assess_exhausted,
 };
 
 const RAMP_STEPS: u32 = 4096;
@@ -76,6 +76,25 @@ struct Active {
     through_float: bool,
     /// Cortes de antes de una reapertura: `prepare` pone el del sink en cero.
     carried_xruns: u64,
+    /// Lo que el sink ya contaba al reutilizarlo: es del tema anterior.
+    xrun_base: u64,
+    /// Muestras de este tema que el volumen saturó.
+    clipped: u64,
+}
+
+/// Lo que decide si el PCM abierto sirve: destino (dispositivo), tasa, formato
+/// y canales.
+fn same_pcm(a: &Attempt, b: &Attempt) -> bool {
+    a.target == b.target && a.rate == b.rate && a.format == b.format && a.channels == b.channels
+}
+
+/// Empaquetador nuevo para este tema, probado a volumen máximo y ya con el
+/// volumen pedido.
+fn packer_for(attempt: &Attempt, intent: &Intent, policy: &Policy) -> Result<Packer, SinkError> {
+    let mut packer = Packer::new(attempt.format, intent.depth)?;
+    probe(&packer, intent.depth)?;
+    packer.set_volume(policy.dsp.volume_db);
+    Ok(packer)
 }
 
 pub struct Engine {
@@ -140,18 +159,36 @@ impl Engine {
         self.active.as_ref().map(|a| &a.attempt)
     }
 
-    /// Suelta lo anterior y recorre la escalera: gana el primero que prepara.
+    /// Recorre la escalera: gana el primero que prepara. Si el primer escalón
+    /// pide el mismo PCM que ya está abierto, se reutiliza sin `prepare`; lo
+    /// encolado del tema anterior se descarta. Historial y cortes empiezan de
+    /// cero en los dos caminos.
     pub fn play(&mut self, intent: &Intent, caps: &Caps, policy: &Policy) -> PathVerdict {
+        let attempts = ladder(intent, caps, policy, self.exclusive.device());
+        let mut reuse_failed = None;
+        if let (Some(first), Some(live)) = (attempts.first(), &self.active)
+            && same_pcm(&live.attempt, first)
+        {
+            match self.reuse(first.clone(), intent, caps, policy) {
+                Ok(()) => return self.verdict(),
+                Err(cause) => reuse_failed = Some(cause),
+            }
+        }
         self.stop();
-        for attempt in ladder(intent, caps, policy, self.exclusive.device()) {
+        if let Some(cause) = reuse_failed {
+            eprintln!("engine: no se pudo reutilizar el PCM ({cause:?}); preparo de nuevo");
+            self.failures.push(Failure {
+                reason: Reason::ReuseFailed,
+                detail: cause.to_failure().and_then(|f| f.detail),
+            });
+        }
+        for attempt in attempts {
             let sink = match attempt.target {
                 Target::Exclusive(_) => &mut self.exclusive,
                 Target::Server => &mut self.server,
             };
-            let result = Packer::new(attempt.format, intent.depth).and_then(|packer| {
-                probe(&packer, intent.depth)?;
-                Ok((sink.prepare(&attempt)?, packer))
-            });
+            let result = packer_for(&attempt, intent, policy)
+                .and_then(|packer| Ok((sink.prepare(&attempt)?, packer)));
             match result {
                 Ok((prepared, packer)) => {
                     self.active = Some(Active {
@@ -165,6 +202,8 @@ impl Engine {
                         witness: Witness::default(),
                         through_float: false,
                         carried_xruns: 0,
+                        xrun_base: 0,
+                        clipped: 0,
                     });
                     break;
                 }
@@ -172,6 +211,46 @@ impl Engine {
             }
         }
         self.verdict()
+    }
+
+    /// Pone el tema nuevo sobre el PCM abierto. Si falla, suelta el sink y
+    /// quien llama prepara.
+    fn reuse(
+        &mut self,
+        attempt: Attempt,
+        intent: &Intent,
+        caps: &Caps,
+        policy: &Policy,
+    ) -> Result<(), SinkError> {
+        let packer = packer_for(&attempt, intent, policy)?;
+        let old = self.active.take().ok_or_else(no_route)?;
+        let sink = match attempt.target {
+            Target::Exclusive(_) => &mut self.exclusive,
+            Target::Server => &mut self.server,
+        };
+        let ready = sink.flush().and_then(|()| if old.paused { sink.resume() } else { Ok(()) });
+        if let Err(cause) = ready {
+            // El activo ya no está: se suelta acá, antes de que nadie vuelva a
+            // preparar contra este dispositivo.
+            sink.stop();
+            return Err(cause);
+        }
+        self.failures.clear();
+        self.active = Some(Active {
+            attempt,
+            prepared: old.prepared,
+            packer,
+            intent: intent.clone(),
+            policy: policy.clone(),
+            native_dsd: caps.native_dsd,
+            paused: false,
+            witness: Witness::default(),
+            through_float: false,
+            carried_xruns: 0,
+            xrun_base: sink.xruns(),
+            clipped: 0,
+        });
+        Ok(())
     }
 
     pub fn verdict(&mut self) -> PathVerdict {
@@ -232,7 +311,8 @@ impl Engine {
             eq_bands: dsp.eq_bands,
             rate_degraded: false,
             rate_unstable: false,
-            xruns: active.carried_xruns + sink.xruns(),
+            xruns: active.carried_xruns + sink.xruns().saturating_sub(active.xrun_base),
+            clipped_samples: active.clipped,
             lossy_codec: active.intent.lossy,
             failures: self.failures.clone(),
             witness_lost: active.witness.lost,
@@ -251,6 +331,7 @@ impl Engine {
         active.packer.pack(src, &mut block)?;
         match sink.write(&block) {
             Ok(written) => {
+                active.clipped += active.packer.clipped_before(written.samples);
                 active.through_float |= matches!(src, SourceBlock::F32(_));
                 Ok(written)
             }
@@ -305,7 +386,9 @@ impl Engine {
             return Err(self.fail_route(cause));
         }
         eprintln!("engine: no se pudo descartar la cola ({cause:?}); reabro el PCM");
-        active.carried_xruns += sink.xruns();
+        active.carried_xruns += sink.xruns().saturating_sub(active.xrun_base);
+        // `prepare` pone el contador del sink en cero.
+        active.xrun_base = 0;
         let reopened = sink.prepare(&active.attempt).and_then(|prepared| {
             if active.paused {
                 sink.pause()?;
@@ -394,6 +477,8 @@ mod tests {
         inner: FakeSink,
         server: bool,
         log: Log,
+        /// Bytes del último bloque que le llegó.
+        wire: Arc<Mutex<Vec<u8>>>,
     }
 
     impl PcmSink for Spy {
@@ -409,6 +494,7 @@ mod tests {
             self.inner.prepare(&a)
         }
         fn write(&mut self, block: &SampleBlock<'_>) -> Result<Written, SinkError> {
+            *self.wire.lock().unwrap() = block.to_bytes();
             self.inner.write(block)
         }
         fn momentary_hz(&mut self) -> Option<f64> {
@@ -451,6 +537,8 @@ mod tests {
         /// `prepare` y `flush` de cada sink: (exclusivo, servidor).
         prepares: [Arc<AtomicUsize>; 2],
         flushes: [Arc<AtomicUsize>; 2],
+        /// Lo último escrito en cualquiera de los dos.
+        wire: Arc<Mutex<Vec<u8>>>,
     }
 
     fn rig(exclusive: Script, server: Script) -> Rig {
@@ -466,11 +554,15 @@ mod tests {
         let server_log = Log::default();
         let prepares = [ex.prepares(), sv.prepares()];
         let flushes = [ex.flushes(), sv.flushes()];
+        let wire: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let spy = |inner, server, log| {
+            Box::new(Spy { inner, server, log, wire: wire.clone() })
+        };
         let engine = Engine::new(
-            Box::new(Spy { inner: ex, server: false, log: exclusive_log.clone() }),
-            Box::new(Spy { inner: sv, server: true, log: server_log.clone() }),
+            spy(ex, false, exclusive_log.clone()),
+            spy(sv, true, server_log.clone()),
         );
-        Rig { engine, exclusive_log, server_log, held, prepares, flushes }
+        Rig { engine, exclusive_log, server_log, held, prepares, flushes, wire }
     }
 
     fn intent(bits: u32) -> Intent {
@@ -695,6 +787,7 @@ mod tests {
             inner: FakeSink::new(DevicePath("server".into()), caps, script),
             server: true,
             log: r.server_log.clone(),
+            wire: r.wire.clone(),
         });
         play(&mut r, 24)
     }
@@ -855,5 +948,241 @@ mod tests {
         assert_eq!(rung(&r), None);
         assert!(!r.held.load(Ordering::SeqCst));
         assert!(r.engine.verdict().reasons().contains(&Reason::DeviceGone));
+    }
+
+    fn start(r: &mut Rig, intent: &Intent, policy: &Policy) -> PathVerdict {
+        r.engine.play(intent, &FakeCaps::q1(true), policy)
+    }
+
+    fn at(db: f64) -> Policy {
+        let mut p = opted();
+        p.dsp.volume_db = db;
+        p
+    }
+
+    #[test]
+    fn same_four_reuses_the_pcm_without_prepare() {
+        let mut r = rig(Script::new(), Script::new());
+        play(&mut r, 16);
+        feed(&mut r);
+        // Otra profundidad, mismo PCM: S32 en el DAC.
+        let v = play(&mut r, 24);
+        assert_eq!((count(&r.prepares[0]), count(&r.flushes[0])), (1, 1));
+        assert_eq!(r.engine.pending_frames(), Some(0));
+        assert!(v.is_bit_perfect(), "{v:?}");
+        // El empaquetador es el del tema nuevo.
+        r.engine.write(&SourceBlock::S24In32(&[0x123456, 0])).unwrap();
+        assert_eq!(&r.wire.lock().unwrap()[..4], [0x00, 0x56, 0x34, 0x12]);
+    }
+
+    #[test]
+    fn a_new_rate_prepares() {
+        let mut r = rig(Script::new(), Script::new());
+        play(&mut r, 24);
+        let mut next = intent(24);
+        next.file_rate = 48_000;
+        start(&mut r, &next, &opted());
+        assert_eq!((count(&r.prepares[0]), count(&r.flushes[0])), (2, 0));
+    }
+
+    #[test]
+    fn a_new_format_prepares() {
+        // Por servidor el formato sigue al archivo: S16 y S24_3.
+        let mut r = rig(Script::new(), Script::new());
+        start(&mut r, &intent(16), &Policy::default());
+        start(&mut r, &intent(24), &Policy::default());
+        assert_eq!((count(&r.prepares[1]), count(&r.flushes[1])), (2, 0));
+    }
+
+    #[test]
+    fn new_channels_prepare() {
+        let mut r = rig(Script::new(), Script::new());
+        play(&mut r, 24);
+        let mut next = intent(24);
+        next.channels = 1;
+        start(&mut r, &next, &opted());
+        assert_eq!((count(&r.prepares[0]), count(&r.flushes[0])), (2, 0));
+    }
+
+    #[test]
+    fn a_new_device_prepares() {
+        // Misma tasa, formato y canales; cambia solo el destino.
+        let mut r = rig(Script::new(), Script::new());
+        play(&mut r, 32);
+        start(&mut r, &intent(32), &Policy::default());
+        assert_eq!((count(&r.prepares[1]), count(&r.flushes[1])), (1, 0));
+        assert!(!r.held.load(Ordering::SeqCst));
+        play(&mut r, 32);
+        assert_eq!((count(&r.prepares[0]), count(&r.flushes[0])), (2, 0));
+    }
+
+    #[test]
+    fn reuse_inherits_neither_history_nor_xruns() {
+        let script = Script::new()
+            .push(RungId::Exact, Point::Open, fail(SinkErrorKind::Busy))
+            .push(RungId::Exact, Point::Open, Fault::Pass)
+            .push(RungId::Exact, Point::WriteAfter, fail(SinkErrorKind::Xrun));
+        let mut r = rig(script, Script::new());
+        // Primer tema: Exact ocupado. El segundo entra; el tercero reutiliza.
+        assert!(!play(&mut r, 24).history().is_empty());
+        play(&mut r, 24);
+        feed(&mut r);
+        assert!(r.engine.verdict().reasons().contains(&Reason::Xrun));
+        let v = play(&mut r, 24);
+        assert_eq!(count(&r.flushes[0]), 1);
+        assert!(v.history().is_empty());
+        assert!(!v.reasons().contains(&Reason::Xrun));
+    }
+
+    #[test]
+    fn a_failed_reuse_is_declared_and_prepares() {
+        let error = SinkError::new(SinkErrorKind::OpenFailed);
+        let script = Script::new().push(RungId::Exact, Point::Flush, Fault::Fail(error));
+        let mut r = rig(script, Script::new());
+        play(&mut r, 24);
+        let v = play(&mut r, 24);
+        assert_eq!(count(&r.prepares[0]), 2);
+        assert_eq!(rung(&r), Some(RungId::Exact));
+        assert_eq!(v.history()[0].reason, Reason::ReuseFailed);
+        feed(&mut r);
+        // El siguiente ya no lo arrastra.
+        assert!(play(&mut r, 24).history().is_empty());
+    }
+
+    #[test]
+    fn reuse_leaves_the_pause_and_restarts_the_witness() {
+        let (mut r, advance) = timed(readings(&[true, false, true]));
+        play(&mut r, 24);
+        advance(2_001);
+        assert!(!r.engine.verdict().is_bit_perfect());
+        r.engine.pause().unwrap();
+        let v = play(&mut r, 24);
+        assert_eq!(count(&r.flushes[0]), 1);
+        assert!(v.is_bit_perfect(), "{v:?}");
+        feed(&mut r);
+    }
+
+    #[test]
+    fn volume_at_max_reaches_the_device_untouched() {
+        let mut r = rig(Script::new(), Script::new());
+        let v = start(&mut r, &intent(24), &at(0.0));
+        r.engine.write(&SourceBlock::S24In32(&[0x7F_FFFF, -0x80_0000])).unwrap();
+        assert_eq!(*r.wire.lock().unwrap(), [0, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0x80]);
+        assert!(v.is_bit_perfect(), "{v:?}");
+    }
+
+    #[test]
+    fn volume_below_max_scales_and_is_painted() {
+        let mut r = rig(Script::new(), Script::new());
+        start(&mut r, &intent(24), &at(0.0));
+        // Cambia solo el volumen: se reutiliza y se aplica.
+        let v = start(&mut r, &intent(24), &at(20.0 * 0.5f64.log10()));
+        assert_eq!(count(&r.flushes[0]), 1);
+        r.engine.write(&SourceBlock::S24In32(&[1000, -1000])).unwrap();
+        let expected: Vec<u8> = [500i32 << 8, -500 << 8]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        assert_eq!(*r.wire.lock().unwrap(), expected);
+        assert_eq!(v.severity(), Severity::NotBitPerfect);
+        let f = v.findings().iter().find(|f| f.reason == Reason::SoftwareVolume).unwrap();
+        assert_eq!(f.detail.as_deref(), Some("-6.0 dB"));
+    }
+
+    #[test]
+    fn clipping_is_declared_once_across_partial_writes() {
+        let script = Script::new().push(RungId::Exact, Point::PartialWrite, Fault::Partial(1));
+        let mut r = rig(script, Script::new());
+        start(&mut r, &intent(24), &at(6.0));
+        let block = [0x7F_FFFF; 4];
+        let first = r.engine.write(&SourceBlock::S24In32(&block)).unwrap();
+        assert_eq!(first.samples, 2);
+        r.engine.write(&SourceBlock::S24In32(&block[first.samples..])).unwrap();
+        let v = r.engine.verdict();
+        let f = v.findings().iter().find(|f| f.reason == Reason::VolumeClipped).unwrap();
+        assert_eq!(f.detail.as_deref(), Some("4"));
+    }
+
+    /// Retiene de verdad: a diferencia de `FakeSink`, su `prepare` no suelta
+    /// lo propio y da `Busy` si nadie llamó antes a `stop`.
+    struct Holding {
+        inner: Spy,
+        held: bool,
+    }
+
+    impl PcmSink for Holding {
+        fn device(&self) -> &DevicePath {
+            self.inner.device()
+        }
+        fn prepare(&mut self, attempt: &Attempt) -> Result<Prepared, SinkError> {
+            if self.held {
+                return Err(SinkError::new(SinkErrorKind::Busy));
+            }
+            let prepared = self.inner.prepare(attempt)?;
+            self.held = true;
+            Ok(prepared)
+        }
+        fn write(&mut self, block: &SampleBlock<'_>) -> Result<Written, SinkError> {
+            self.inner.write(block)
+        }
+        fn momentary_hz(&mut self) -> Option<f64> {
+            self.inner.momentary_hz()
+        }
+        fn pause(&mut self) -> Result<(), SinkError> {
+            self.inner.pause()
+        }
+        fn resume(&mut self) -> Result<(), SinkError> {
+            self.inner.resume()
+        }
+        fn drain(&mut self) -> Result<(), SinkError> {
+            self.inner.drain()
+        }
+        fn flush(&mut self) -> Result<(), SinkError> {
+            self.inner.flush()
+        }
+        fn pending_frames(&mut self) -> Option<u64> {
+            self.inner.pending_frames()
+        }
+        fn stop(&mut self) {
+            self.held = false;
+            self.inner.stop()
+        }
+        fn xruns(&self) -> u64 {
+            self.inner.xruns()
+        }
+    }
+
+    #[test]
+    fn a_failed_reuse_releases_the_device_before_preparing() {
+        // Los dos pasos que pueden fallar: `flush`, y `resume` si había pausa.
+        for (point, paused) in [(Point::Flush, false), (Point::Resume, true)] {
+            let error = SinkError::new(SinkErrorKind::OpenFailed);
+            let script = Script::new().push(RungId::Exact, point, Fault::Fail(error));
+            let mut r = rig(Script::new(), Script::new());
+            let caps = FakeCaps::q1(true);
+            r.engine.exclusive = Box::new(Holding {
+                inner: Spy {
+                    inner: FakeSink::new(
+                        DevicePath("hw:CARD=Q1,DEV=0".into()),
+                        caps,
+                        script,
+                    ),
+                    server: false,
+                    log: r.exclusive_log.clone(),
+                    wire: r.wire.clone(),
+                },
+                held: false,
+            });
+            play(&mut r, 24);
+            if paused {
+                r.engine.pause().unwrap();
+            }
+            let v = play(&mut r, 24);
+            assert_eq!(rung(&r), Some(RungId::Exact), "{point:?}");
+            assert_eq!(v.history().len(), 1, "{point:?}");
+            assert_eq!(v.history()[0].reason, Reason::ReuseFailed, "{point:?}");
+            assert_eq!(r.exclusive_log.lock().unwrap().len(), 2, "{point:?}");
+            assert!(r.server_log.lock().unwrap().is_empty(), "{point:?}");
+        }
     }
 }

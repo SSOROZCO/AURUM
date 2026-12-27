@@ -74,10 +74,12 @@ pub enum Reason {
     Xrun,
     IntegerViaFloat,
     IntegerViaFloatLossy,
+    ReuseFailed,
+    VolumeClipped,
 }
 
 impl Reason {
-    pub const ALL: [Reason; 27] = [
+    pub const ALL: [Reason; 29] = [
         Reason::SharedServer,
         Reason::PlugHw,
         Reason::UnknownRate,
@@ -105,6 +107,8 @@ impl Reason {
         Reason::Xrun,
         Reason::IntegerViaFloat,
         Reason::IntegerViaFloatLossy,
+        Reason::ReuseFailed,
+        Reason::VolumeClipped,
     ];
 
     pub fn code(self) -> &'static str {
@@ -136,6 +140,8 @@ impl Reason {
             Self::Xrun => "xrun",
             Self::IntegerViaFloat => "integer_via_float",
             Self::IntegerViaFloatLossy => "integer_via_float_lossy",
+            Self::ReuseFailed => "reuse_failed",
+            Self::VolumeClipped => "volume_clipped",
         }
     }
 
@@ -154,7 +160,8 @@ impl Reason {
             | Self::DeviceBusy
             | Self::DeviceGone
             | Self::PackFailed
-            | Self::DeviceOpenFailed => Severity::Degraded,
+            | Self::DeviceOpenFailed
+            | Self::ReuseFailed => Severity::Degraded,
             Self::UnknownRate
             | Self::Resampled
             | Self::SoftwareVolume
@@ -167,7 +174,8 @@ impl Reason {
             | Self::RateRejected
             | Self::FormatRejected
             | Self::Xrun
-            | Self::IntegerViaFloatLossy => Severity::NotBitPerfect,
+            | Self::IntegerViaFloatLossy
+            | Self::VolumeClipped => Severity::NotBitPerfect,
         }
     }
 
@@ -200,6 +208,8 @@ impl Reason {
             Self::Xrun => "corte de audio: el búfer se quedó sin datos (xrun)",
             Self::IntegerViaFloat => "entero vía flotante: la muestra vuelve exacta",
             Self::IntegerViaFloatLossy => "entero vía flotante: se pierde precisión",
+            Self::ReuseFailed => "no se pudo reutilizar el dispositivo; se reabrió",
+            Self::VolumeClipped => "el volumen saturó muestras",
         }
     }
 
@@ -232,6 +242,8 @@ impl Reason {
             Self::Xrun => "audio dropout: the buffer ran out of data (xrun)",
             Self::IntegerViaFloat => "integer via float: the sample round-trips",
             Self::IntegerViaFloatLossy => "integer via float: precision is lost",
+            Self::ReuseFailed => "the device could not be reused; it was reopened",
+            Self::VolumeClipped => "the volume clipped samples",
         }
     }
 
@@ -242,6 +254,10 @@ impl Reason {
         }
     }
 }
+
+/// Margen alrededor de 0 dB que se toma como volumen máximo. El empaquetador
+/// escala exactamente cuando el veredicto lo pinta: por eso es uno solo.
+pub const UNITY_TOLERANCE_DB: f64 = 0.01;
 
 /// Profundidad del origen, separada de la pérdida.
 ///
@@ -418,6 +434,8 @@ pub struct Facts {
     pub source_through_float: bool,
     /// Nodo del servidor compartido, si se eligió uno. Detalle de `SharedServer`.
     pub server_node: Option<String>,
+    /// Muestras que el volumen por software tuvo que saturar.
+    pub clipped_samples: u64,
 }
 
 impl Default for Facts {
@@ -450,6 +468,7 @@ impl Default for Facts {
             witness_lost: false,
             source_through_float: false,
             server_node: None,
+            clipped_samples: 0,
         }
     }
 }
@@ -624,10 +643,17 @@ pub fn assess(facts: &Facts) -> PathVerdict {
         }
         push(finding);
     }
-    if facts.software_volume_db.abs() > 0.01 {
+    let scaled = facts.software_volume_db.abs() > UNITY_TOLERANCE_DB;
+    if scaled {
         push(Finding::with_detail(
             Reason::SoftwareVolume,
             format!("{:+.1} dB", facts.software_volume_db),
+        ));
+    }
+    if facts.clipped_samples > 0 {
+        push(Finding::with_detail(
+            Reason::VolumeClipped,
+            facts.clipped_samples.to_string(),
         ));
     }
     let replay_gain_paints =
@@ -673,12 +699,14 @@ pub fn assess(facts: &Facts) -> PathVerdict {
                     Reason::BitDepthTruncated,
                     format!("{source} → {bits} bits"),
                 ));
-            } else if bits > source {
+            // Con volumen la muestra usa la palabra entera: no hay ceros
+            // abajo que anunciar.
+            } else if bits > source && !scaled {
                 push(Finding::with_detail(
                     Reason::BitDepthPadded,
                     format!("{source} → {} bits, ceros exactos", fmt.as_str()),
                 ));
-            } else if facts.source_depth.is_float() && !facts.lossy_codec {
+            } else if bits == source && facts.source_depth.is_float() && !facts.lossy_codec {
                 push(Finding::new(Reason::InexactConversion));
             }
         }
@@ -686,11 +714,12 @@ pub fn assess(facts: &Facts) -> PathVerdict {
     // Entero que viajó en flotante: f32 tiene 24 bits de mantisa.
     if facts.source_through_float {
         if let SourceDepth::Integer(bits) = facts.source_depth {
-            push(Finding::new(if bits > 24 {
-                Reason::IntegerViaFloatLossy
-            } else {
-                Reason::IntegerViaFloat
-            }));
+            if bits > 24 {
+                push(Finding::new(Reason::IntegerViaFloatLossy));
+            } else if !scaled {
+                // Con volumen la muestra ya no vuelve exacta.
+                push(Finding::new(Reason::IntegerViaFloat));
+            }
         }
     }
     // Pérdida: la dice el códec, no la profundidad.
@@ -1229,7 +1258,7 @@ mod tests {
 
     #[test]
     fn all_reasons_are_listed() {
-        assert_eq!(Reason::ALL.len(), 27);
+        assert_eq!(Reason::ALL.len(), 29);
         let unique: std::collections::HashSet<_> = Reason::ALL.iter().map(|r| r.code()).collect();
         assert_eq!(unique.len(), Reason::ALL.len());
     }
@@ -1488,5 +1517,26 @@ mod tests {
         let v = assess(&f);
         assert_eq!(v.findings()[0].reason, Reason::SharedServer);
         assert_eq!(v.findings()[0].detail.as_deref(), Some("alsa_output.usb-Q1"));
+    }
+
+    #[test]
+    fn software_volume_drops_the_exactness_notes() {
+        let mut f = Facts::default();
+        f.source_depth = SourceDepth::Integer(16);
+        f.written_format = Some(SampleFormat::S32Le);
+        assert!(assess(&f).reasons().contains(&Reason::BitDepthPadded));
+        f.software_volume_db = -6.0;
+        let v = assess(&f);
+        assert!(!v.reasons().contains(&Reason::BitDepthPadded));
+        assert!(v.reasons().contains(&Reason::SoftwareVolume));
+        // La ida y vuelta por flotante tampoco es exacta ya.
+        f.source_through_float = true;
+        assert!(!assess(&f).reasons().contains(&Reason::IntegerViaFloat));
+        f.software_volume_db = 0.0;
+        assert!(assess(&f).reasons().contains(&Reason::IntegerViaFloat));
+        // La pérdida de 32 bits se sigue diciendo con volumen.
+        f.software_volume_db = -6.0;
+        f.source_depth = SourceDepth::Integer(32);
+        assert!(assess(&f).reasons().contains(&Reason::IntegerViaFloatLossy));
     }
 }

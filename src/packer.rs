@@ -6,13 +6,19 @@
 //! 24 bits justificados a la derecha y con signo extendido; `S32` es palabra
 //! completa (justificada a la izquierda). Solo `F32` es flotante.
 //!
-//! Entre enteros no hay redondeo ni dither: ensanchar rellena con ceros abajo
-//! y angostar descarta los bits bajos. El veredicto es quien lo dice.
+//! Entre enteros, a volumen máximo, no hay redondeo ni dither: ensanchar
+//! rellena con ceros abajo y angostar descarta los bits bajos. El veredicto es
+//! quien lo dice.
+//!
+//! Por debajo del máximo (o por encima) cada muestra se multiplica en `f64` y
+//! se redondea una sola vez, al entero más cercano de la palabra de destino;
+//! en empate, al par. Sin dither. Lo que se sale del rango se satura en el
+//! extremo, nunca envuelve, y se cuenta.
 #![allow(dead_code)]
 
 use crate::hal::{SinkError, SinkErrorKind, Written};
 use crate::probe::SampleFormat;
-use crate::verdict::SourceDepth;
+use crate::verdict::{SourceDepth, UNITY_TOLERANCE_DB};
 
 #[derive(Clone, Copy, Debug)]
 pub enum SourceBlock<'a> {
@@ -101,6 +107,15 @@ pub fn ramp(bits: u32, steps: u32) -> Vec<i32> {
         .collect()
 }
 
+/// Lleva `x`, en unidades del bit menos significativo de una palabra de
+/// `bits` bits, a entero justificado a la izquierda. El `bool` dice si saturó.
+fn quantize(x: f64, bits: u32) -> (i32, bool) {
+    let half = (1u64 << (bits - 1)) as f64;
+    let rounded = x.round_ties_even();
+    let clipped = rounded < -half || rounded > half - 1.0;
+    ((rounded.clamp(-half, half - 1.0) as i32) << (32 - bits), clipped)
+}
+
 /// Cuenta las muestras que difieren, comparando de a `width` bytes.
 fn compare(got: &[u8], expected: &[u8], width: usize) -> (usize, Option<usize>) {
     let count = got.len().max(expected.len()).div_ceil(width);
@@ -122,6 +137,10 @@ pub struct Packer {
     b16: Vec<i16>,
     b32: Vec<i32>,
     bytes: Vec<u8>,
+    /// Factor lineal. `None`: volumen máximo, las muestras no se tocan.
+    gain: Option<f64>,
+    /// Posiciones del último bloque que saturaron, en orden.
+    clipped: Vec<usize>,
 }
 
 impl Packer {
@@ -136,11 +155,24 @@ impl Packer {
             b16: Vec::new(),
             b32: Vec::new(),
             bytes: Vec::new(),
+            gain: None,
+            clipped: Vec::new(),
         })
     }
 
     pub fn format(&self) -> SampleFormat {
         self.format
+    }
+
+    /// Volumen por software en dB; 0 es el máximo.
+    pub fn set_volume(&mut self, db: f64) {
+        self.gain = (db.abs() > UNITY_TOLERANCE_DB).then(|| 10f64.powf(db / 20.0));
+    }
+
+    /// Cuántas de las primeras `samples` muestras del último bloque saturaron.
+    /// Así un bloque aceptado a medias y reenviado no se cuenta dos veces.
+    pub fn clipped_before(&self, samples: usize) -> u64 {
+        self.clipped.partition_point(|&i| i < samples) as u64
     }
 
     fn target_bits(&self) -> u32 {
@@ -179,6 +211,7 @@ impl Packer {
                 })
                 .collect(),
             SourceBlock::S32(s) => Ok(s.to_vec()),
+            // `pack` atiende el flotante con volumen: se cuantiza una vez.
             SourceBlock::F32(s) => {
                 let bits = self.target_bits();
                 let scale = (1u64 << (bits - 1)) as f64;
@@ -187,14 +220,40 @@ impl Packer {
                         if !x.is_finite() {
                             return Err(pack_failed());
                         }
-                        let v = (x as f64 * scale)
-                            .round_ties_even()
-                            .clamp(-scale, scale - 1.0);
-                        Ok((v as i32) << (32 - bits))
+                        Ok(quantize(x as f64 * scale, bits).0)
                     })
                     .collect()
             }
         }
+    }
+
+    /// Las muestras con el volumen aplicado, justificadas a la izquierda.
+    fn attenuate(&mut self, src: &SourceBlock<'_>, gain: f64) -> Result<Vec<i32>, SinkError> {
+        let bits = self.target_bits();
+        // En unidades del destino. El entero parte de la palabra justificada.
+        let values: Vec<f64> = match src {
+            SourceBlock::F32(s) => {
+                self.check_block(src)?;
+                if s.iter().any(|x| !x.is_finite()) {
+                    return Err(pack_failed());
+                }
+                let scale = (1u64 << (bits - 1)) as f64;
+                s.iter().map(|&x| f64::from(x) * scale).collect()
+            }
+            _ => {
+                let step = (1u64 << (32 - bits)) as f64;
+                self.justify(src)?.iter().map(|&v| f64::from(v) / step).collect()
+            }
+        };
+        let mut out = Vec::with_capacity(values.len());
+        for (i, value) in values.into_iter().enumerate() {
+            let (word, clipped) = quantize(value * gain, bits);
+            if clipped {
+                self.clipped.push(i);
+            }
+            out.push(word);
+        }
+        Ok(out)
     }
 
     /// Único punto de conversión. Deja `out` apuntando al búfer propio.
@@ -203,7 +262,11 @@ impl Packer {
         src: &SourceBlock<'_>,
         out: &mut SampleBlock<'p>,
     ) -> Result<Written, SinkError> {
-        let wide = self.justify(src)?;
+        self.clipped.clear();
+        let wide = match self.gain {
+            None => self.justify(src)?,
+            Some(gain) => self.attenuate(src, gain)?,
+        };
         let samples = wide.len();
         match self.format {
             SampleFormat::S16Le => {
@@ -442,5 +505,62 @@ mod tests {
     fn compare_finds_a_single_wrong_byte() {
         assert_eq!(compare(&[1, 2, 3, 4, 5, 6], &[1, 2, 3, 4, 9, 6], 3), (1, Some(1)));
         assert_eq!(compare(&[1, 2], &[1, 2, 3, 4], 2), (1, Some(1)));
+    }
+
+    fn at_volume(format: SampleFormat, depth: SourceDepth, db: f64, src: SourceBlock<'_>) -> (Vec<u8>, u64) {
+        let mut p = Packer::new(format, depth).unwrap();
+        p.set_volume(db);
+        let mut out = SampleBlock::S16(&[]);
+        p.pack(&src, &mut out).unwrap();
+        let bytes = out.to_bytes();
+        (bytes, p.clipped_before(src.len()))
+    }
+
+    #[test]
+    fn volume_at_max_is_bit_for_bit() {
+        let r = ramp(32, 4097);
+        for format in [S16Le, S24Le, S24_3Le, S32Le, S32Be] {
+            let src = SourceBlock::S32(&r);
+            let plain = bytes(format, 32, src);
+            let at_max = at_volume(format, SourceDepth::Integer(32), 0.0, src);
+            assert_eq!(at_max, (plain, 0), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn volume_below_max_scales_and_rounds_to_the_target_word() {
+        // La mitad exacta, para que las cuentas se vean.
+        let half = 20.0 * 0.5f64.log10();
+        let src = SourceBlock::S16(&[1000, -1000, 3, 5, -3]);
+        let (got, clipped) = at_volume(S16Le, SourceDepth::Integer(16), half, src);
+        // 1,5 → 2; 2,5 → 2; -1,5 → -2: al par en los empates.
+        let expected: Vec<u8> = [500i16, -500, 2, 2, -2]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        assert_eq!((got, clipped), (expected, 0));
+        // En una palabra más ancha no se pierde la mitad.
+        let (got, _) = at_volume(S32Le, SourceDepth::Integer(16), half, SourceBlock::S16(&[3]));
+        assert_eq!(got, (3i32 << 15).to_le_bytes());
+        // El flotante se escala antes de cuantizar.
+        let src = SourceBlock::F32(&[0.5]);
+        let (got, _) = at_volume(S16Le, SourceDepth::Float(32), half, src);
+        assert_eq!(got, 8_192i16.to_le_bytes());
+    }
+
+    #[test]
+    fn volume_edges_saturate_instead_of_wrapping() {
+        let edges = [i32::MAX, i32::MIN, 0];
+        let src = SourceBlock::S32(&edges);
+        let (got, clipped) = at_volume(S32Le, SourceDepth::Integer(32), 6.0, src);
+        let expected: Vec<u8> = edges.iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!((got, clipped), (expected, 2));
+        // Al angostar, redondear el máximo hacia arriba tampoco envuelve.
+        let (got, clipped) = at_volume(S16Le, SourceDepth::Integer(32), 0.02, src);
+        assert_eq!(&got[..4], [0xFF, 0x7F, 0x00, 0x80]);
+        assert_eq!(clipped, 2);
+        // Silencio total: ni NaN ni desborde.
+        let (got, clipped) = at_volume(S32Le, SourceDepth::Integer(32), f64::NEG_INFINITY, src);
+        assert_eq!((got, clipped), (vec![0; 12], 0));
     }
 }
