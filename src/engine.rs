@@ -348,6 +348,14 @@ impl Engine {
         }
     }
 
+    /// Volumen en caliente: lo aplica el empaquetador y lo dice el veredicto.
+    pub fn set_volume(&mut self, db: f64) {
+        if let Some(active) = &mut self.active {
+            active.packer.set_volume(db);
+            active.policy.dsp.volume_db = db;
+        }
+    }
+
     pub fn pause(&mut self) -> Result<(), SinkError> {
         self.set_paused(true)
     }
@@ -604,6 +612,17 @@ mod tests {
 
     fn rung(r: &Rig) -> Option<RungId> {
         r.engine.attempt().map(|a| a.rung)
+    }
+
+    #[test]
+    fn volume_changes_on_the_fly_are_declared() {
+        let mut r = rig(Script::new(), Script::new());
+        r.engine.play(&intent(24), &FakeCaps::q1(true), &Policy::default());
+        let declared = |v: PathVerdict| v.findings().iter().any(|f| f.reason == Reason::SoftwareVolume);
+        r.engine.set_volume(-6.0);
+        assert!(declared(r.engine.verdict()));
+        r.engine.set_volume(0.0);
+        assert!(!declared(r.engine.verdict()));
     }
 
     #[test]

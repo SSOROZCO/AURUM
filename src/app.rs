@@ -3,6 +3,7 @@ use crate::db::{PlayerState, TrackDatabase};
 use crate::i18n::{self, Lang};
 use crate::library::LibraryController;
 use crate::mpris::{MprisControls, MprisTrackInfo};
+use crate::player::Output;
 use crate::state::{RepeatMode, WaveformResult, POLL_INTERVAL_MS, SAVE_INTERVAL_TICKS};
 use crate::track_list::TrackListController;
 use crate::utils::{format_duration_secs, meta_to_track_entry, tech_labels};
@@ -74,7 +75,7 @@ fn compute_waveform_result(db: &TrackDatabase, path: String) -> Option<WaveformR
 pub struct App {
     pub weak: slint::Weak<AppWindow>,
     pub track_list: Rc<TrackListController>,
-    pub sink: Rc<rodio::Player>,
+    pub sink: Output,
     pub output_rate: u32,
     pub db: Arc<TrackDatabase>,
     media_controls: RefCell<MprisControls>,
@@ -100,7 +101,7 @@ impl App {
     pub fn build(
         window: &AppWindow,
         track_list: Rc<TrackListController>,
-        sink: Rc<rodio::Player>,
+        sink: Output,
         db: Arc<TrackDatabase>,
         last_folder: PathBuf,
         output_rate: u32,
@@ -175,6 +176,11 @@ impl App {
         // AURUM AISLAMIENTO v1.0.1: Slix original y DSD aislados.
         // Al cambiar de tema, DSD se apaga por completo.
         // FLAC/MP3 no heredan sample rate, FIR, ni estado del DSD anterior.
+        // Motor nuevo: el tema queda armado hasta `play`; el anterior sigue.
+        if let Some(engine) = self.sink.engine() {
+            engine.load(std::path::Path::new(entry.path.as_str()));
+            return self.show_track(entry);
+        }
         self.sink.stop();
         self.sink.clear();
         // Flag: DSD solo activo durante un tema DSF/DFF
@@ -263,6 +269,12 @@ impl App {
             }
         }
 
+        self.show_track(entry)
+    }
+
+    /// Los datos del tema en pantalla.
+    fn show_track(&self, entry: &TrackEntry) -> bool {
+        let path_str = entry.path.as_str();
         self.current_peaks.borrow_mut().clear();
         self.current_peaks_max.borrow_mut().clear();
         *self.last_waveform_width.borrow_mut() = 0;
@@ -585,6 +597,10 @@ impl App {
             }
             None => {
                 self.window().global::<NowPlaying>().set_duration_secs(0.0);
+                // Fin de la cola: stop de verdad, libera.
+                if let Some(engine) = self.sink.engine() {
+                    engine.stop();
+                }
             }
         }
     }

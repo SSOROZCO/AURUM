@@ -748,6 +748,10 @@ impl Session {
         Ok(())
     }
 
+    pub fn set_volume(&mut self, db: f64) {
+        self.engine.set_volume(db);
+    }
+
     /// Suelta el dispositivo al instante.
     pub fn stop(&mut self) {
         let had_track = self.track.take().is_some();
