@@ -207,8 +207,8 @@ pub struct DeviceProfile {
     /// `vendor:product` del dispositivo al que pertenece el perfil. Va al
     /// final, por lo mismo. En una clave `USB=` repite el de la clave.
     pub usbid: Option<String>,
-    /// El exclusivo venía de la clave débil y quedó apagado al mudarse: hay
-    /// que confirmarlo. Se limpia con `set_exclusive`. Va al final.
+    /// El exclusivo venía encendido en un registro viejo y quedó apagado al
+    /// mudarse: hay que confirmarlo. Se limpia con `set_exclusive`. Va al final.
     pub confirm_exclusive: bool,
 }
 
@@ -218,8 +218,8 @@ pub struct Identity {
     pub strength: Strength,
     /// El registro se acaba de mudar desde esta clave.
     pub migrated_from: Option<DeviceKey>,
-    /// El exclusivo se apagó al pasar de la clave del modelo a la de la
-    /// unidad. Se declara hasta que el usuario decida.
+    /// El exclusivo se apagó al mudar un registro viejo. Se declara hasta que
+    /// el usuario decida.
     pub reconfirm_exclusive: bool,
     /// Registro viejo que no se muda porque la serie no se pudo leer.
     pub unmigrated: Option<DeviceKey>,
@@ -394,9 +394,9 @@ impl ProfileStore {
             return Ok(None);
         };
         profile.usbid = ident.usbid.clone();
-        // La clave `USB=` es del modelo, no de esta unidad: su opt-in no viaja.
-        // El de un `CARD=` sí, que ya era de este dispositivo.
-        if old.usbid().is_some() && profile.exclusive {
+        // Ningún registro viejo es de esta unidad con certeza (eran de un id
+        // o de un modelo): el opt-in no viaja, se confirma de nuevo.
+        if profile.exclusive {
             profile.exclusive = false;
             profile.confirm_exclusive = true;
         }
@@ -793,7 +793,12 @@ mod tests {
         assert_eq!(profile.notes, "viejo");
         assert_eq!(identity.migrated_from, Some(base));
         assert!(matches!(identity.strength, Strength::Model(_)));
+        assert!(!profile.exclusive && identity.reconfirm_exclusive);
         assert_eq!(s.list_keys().unwrap(), [ident.key()]);
+        // Si después aparece la serie, el aviso pendiente viaja.
+        let strong = usb("Q1", Q1, "FA101293");
+        let (profile, identity) = s.load_for(&strong).unwrap();
+        assert!(!profile.exclusive && identity.reconfirm_exclusive);
     }
 
     #[test]
@@ -805,10 +810,13 @@ mod tests {
             let s = store(&dir);
             old_record(&s, &base);
             let (profile, identity) = s.load_for(&ident).unwrap();
-            assert!(profile.exclusive);
+            assert!(!profile.exclusive);
             assert_eq!(identity.migrated_from, Some(base));
-            assert!(identity.is_notable() && !identity.reconfirm_exclusive);
-            assert!(!s.load_for(&ident).unwrap().1.is_notable());
+            assert!(identity.reconfirm_exclusive && identity.is_notable());
+            // La mudanza se avisa una vez; la confirmación, hasta decidir.
+            let again = s.load_for(&ident).unwrap().1;
+            assert_eq!(again.migrated_from, None);
+            assert!(again.reconfirm_exclusive);
         }
         let s = store(&dir);
         assert_eq!(s.list_keys().unwrap(), [ident.key()]);
@@ -827,7 +835,12 @@ mod tests {
         {
             let s = store(&dir);
             old_record_with_usbid(&s, &base, Q1);
-            before = s.read(&base).unwrap().unwrap();
+            // Todo viaja menos el opt-in.
+            before = DeviceProfile {
+                exclusive: false,
+                confirm_exclusive: true,
+                ..s.read(&base).unwrap().unwrap()
+            };
             assert_eq!(s.load_for(&ident).unwrap().0, before);
         }
         let s = store(&dir);
@@ -846,6 +859,7 @@ mod tests {
         let (profile, identity) = s.load_for(&ident).unwrap();
         assert_eq!(profile.notes, "con dueño");
         assert_eq!(identity.migrated_from, Some(old));
+        assert!(!profile.exclusive && identity.reconfirm_exclusive);
         assert_eq!(s.list_keys().unwrap(), [ident.key()]);
     }
 
@@ -902,7 +916,7 @@ mod tests {
         s.set_dop_verdict(&ident, 5_644_800, RateVerdict::Clean).unwrap();
         let profile = s.get_or_default(&ident).unwrap();
         assert_eq!(profile.notes, "viejo");
-        assert!(profile.exclusive);
+        assert!(!profile.exclusive && profile.confirm_exclusive);
         assert_eq!(profile.native_verdict(2_822_400), RateVerdict::Degraded);
         assert_eq!(s.list_keys().unwrap(), [ident.key()]);
     }
@@ -944,7 +958,7 @@ mod tests {
         let ident = usb("Q1", Q1, "FA101293");
         let profile = s.load_for(&ident).unwrap().0;
         assert_eq!(profile.notes, "viejo");
-        assert!(profile.exclusive);
+        assert!(!profile.exclusive && profile.confirm_exclusive);
         assert_eq!(profile.native_verdict(2_822_400), RateVerdict::Degraded);
     }
 
