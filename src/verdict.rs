@@ -9,8 +9,9 @@
 //!
 //! Sobre los motivos: cada uno lleva su propio detalle y solo su línea lo
 //! muestra. Un EBUSY de un intento no se imprime en motivos que no tienen nada
-//! que ver. Los seis motivos de evento entran por `Facts::failure`, con el
-//! detalle pegado al motivo. `RateUnstable` es condición medida, va por
+//! que ver. Los motivos de evento entran por `Facts::failures`, con el detalle
+//! pegado al motivo, y quedan en el historial: no pintan la severidad mientras
+//! haya una ruta viva. `RateUnstable` es condición medida, va por
 //! `Facts::rate_unstable`.
 #![allow(dead_code)]
 
@@ -68,10 +69,15 @@ pub enum Reason {
     DeviceGone,
     PackFailed,
     DeviceOpenFailed,
+    RateRejected,
+    FormatRejected,
+    Xrun,
+    IntegerViaFloat,
+    IntegerViaFloatLossy,
 }
 
 impl Reason {
-    pub const ALL: [Reason; 22] = [
+    pub const ALL: [Reason; 27] = [
         Reason::SharedServer,
         Reason::PlugHw,
         Reason::UnknownRate,
@@ -94,6 +100,11 @@ impl Reason {
         Reason::DeviceGone,
         Reason::PackFailed,
         Reason::DeviceOpenFailed,
+        Reason::RateRejected,
+        Reason::FormatRejected,
+        Reason::Xrun,
+        Reason::IntegerViaFloat,
+        Reason::IntegerViaFloatLossy,
     ];
 
     pub fn code(self) -> &'static str {
@@ -120,12 +131,19 @@ impl Reason {
             Self::DeviceGone => "device_gone",
             Self::PackFailed => "pack_failed",
             Self::DeviceOpenFailed => "device_open_failed",
+            Self::RateRejected => "rate_rejected",
+            Self::FormatRejected => "format_rejected",
+            Self::Xrun => "xrun",
+            Self::IntegerViaFloat => "integer_via_float",
+            Self::IntegerViaFloatLossy => "integer_via_float_lossy",
         }
     }
 
     pub fn severity(self) -> Severity {
         match self {
-            Self::BitDepthPadded | Self::LossySource => Severity::BitPerfect,
+            Self::BitDepthPadded | Self::LossySource | Self::IntegerViaFloat => {
+                Severity::BitPerfect
+            }
             Self::SharedServer
             | Self::PlugHw
             | Self::Unmeasured
@@ -145,7 +163,11 @@ impl Reason {
             | Self::DsdToPcm
             | Self::BitDepthTruncated
             | Self::InexactConversion
-            | Self::RateUnstable => Severity::NotBitPerfect,
+            | Self::RateUnstable
+            | Self::RateRejected
+            | Self::FormatRejected
+            | Self::Xrun
+            | Self::IntegerViaFloatLossy => Severity::NotBitPerfect,
         }
     }
 
@@ -173,6 +195,11 @@ impl Reason {
             Self::DeviceGone => "el dispositivo desapareció",
             Self::PackFailed => "no se pudo empaquetar la muestra",
             Self::DeviceOpenFailed => "no se pudo abrir el dispositivo exclusivo",
+            Self::RateRejected => "el dispositivo rechazó la tasa pedida",
+            Self::FormatRejected => "el dispositivo rechazó el formato pedido",
+            Self::Xrun => "corte de audio: el búfer se quedó sin datos (xrun)",
+            Self::IntegerViaFloat => "entero vía flotante: la muestra vuelve exacta",
+            Self::IntegerViaFloatLossy => "entero vía flotante: se pierde precisión",
         }
     }
 
@@ -200,6 +227,11 @@ impl Reason {
             Self::DeviceGone => "device is gone",
             Self::PackFailed => "packing the sample failed",
             Self::DeviceOpenFailed => "exclusive open failed",
+            Self::RateRejected => "the device rejected the requested rate",
+            Self::FormatRejected => "the device rejected the requested format",
+            Self::Xrun => "audio dropout: the buffer ran out of data (xrun)",
+            Self::IntegerViaFloat => "integer via float: the sample round-trips",
+            Self::IntegerViaFloatLossy => "integer via float: precision is lost",
         }
     }
 
@@ -265,6 +297,8 @@ impl Failure {
 pub struct Finding {
     pub reason: Reason,
     pub detail: Option<String>,
+    /// Casi siempre la del motivo. `Unmeasured` puede bajar a nota verde.
+    severity: Severity,
 }
 
 impl Finding {
@@ -272,6 +306,7 @@ impl Finding {
         Self {
             reason,
             detail: None,
+            severity: reason.severity(),
         }
     }
 
@@ -279,11 +314,12 @@ impl Finding {
         Self {
             reason,
             detail: Some(detail.into()),
+            severity: reason.severity(),
         }
     }
 
     pub fn severity(&self) -> Severity {
-        self.reason.severity()
+        self.severity
     }
 
     pub fn describe_es(&self) -> String {
@@ -309,6 +345,7 @@ impl From<Failure> for Finding {
         Self {
             reason: failure.reason,
             detail: failure.detail,
+            severity: failure.reason.severity(),
         }
     }
 }
@@ -337,6 +374,9 @@ pub struct Facts {
     pub hw_device: bool,
     /// Tasa que el dispositivo debe correr. Ver la nota del módulo.
     pub carrier_rate: u32,
+    /// Tasa del archivo. En DSD es la portadora que ese camino necesita, no la
+    /// tasa DSD cruda: si difiere de `carrier_rate`, hay remuestreo.
+    pub file_rate: u32,
     /// Tasa DSD del archivo, solo si `dsd_source`.
     pub dsd_rate: Option<u32>,
     /// Profundidad del origen. La pérdida no vive acá.
@@ -359,8 +399,12 @@ pub struct Facts {
     pub rate_unstable: bool,
     /// El códec del archivo tiene pérdida. Único disparador de `LossySource`.
     pub lossy_codec: bool,
-    /// Fallo del intento, con su detalle.
-    pub failure: Option<Failure>,
+    /// Fallos de los intentos, cada uno con su detalle. Van al historial.
+    pub failures: Vec<Failure>,
+    /// Se perdió el testigo de la medición: ya no se puede confirmar la ruta.
+    pub witness_lost: bool,
+    /// La fuente viajó en flotante hasta la salida.
+    pub source_through_float: bool,
 }
 
 impl Default for Facts {
@@ -371,6 +415,7 @@ impl Default for Facts {
             exclusive: true,
             hw_device: true,
             carrier_rate: 44_100,
+            file_rate: 44_100,
             dsd_rate: None,
             source_depth: SourceDepth::Integer(24),
             negotiated_rate: Some(44_100),
@@ -387,7 +432,9 @@ impl Default for Facts {
             rate_degraded: false,
             rate_unstable: false,
             lossy_codec: false,
-            failure: None,
+            failures: Vec::new(),
+            witness_lost: false,
+            source_through_float: false,
         }
     }
 }
@@ -395,7 +442,9 @@ impl Default for Facts {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathVerdict {
     severity: Severity,
+    /// Solo la ruta viva: de acá salen la severidad y el titular.
     findings: Vec<Finding>,
+    history: Vec<Finding>,
 }
 
 impl PathVerdict {
@@ -405,6 +454,10 @@ impl PathVerdict {
 
     pub fn findings(&self) -> &[Finding] {
         &self.findings
+    }
+
+    pub fn history(&self) -> &[Finding] {
+        &self.history
     }
 
     pub fn reasons(&self) -> Vec<Reason> {
@@ -431,7 +484,7 @@ impl PathVerdict {
         self.lines(Lang::En)
     }
 
-    /// Texto de pantalla. Nunca vacío.
+    /// Texto de pantalla. Nunca vacío. Ruta viva primero, historial aparte.
     pub fn render(&self, lang: Lang) -> String {
         let mut out = self.headline(lang).to_string();
         if self.findings.is_empty() {
@@ -440,21 +493,70 @@ impl PathVerdict {
                 Lang::Es => "ruta exacta, sin observaciones",
                 Lang::En => "exact path, no remarks",
             });
-            return out;
         }
-        for line in self.lines(lang) {
+        for finding in &self.findings {
             out.push('\n');
-            out.push_str(&line);
+            out.push_str(&finding.render_line(lang));
+        }
+        if !self.history.is_empty() {
+            out.push('\n');
+            out.push_str(HISTORY_SEPARATOR);
+            out.push('\n');
+            out.push_str(match lang {
+                Lang::Es => "Historial de intentos",
+                Lang::En => "Attempt history",
+            });
+            for finding in &self.history {
+                out.push('\n');
+                out.push_str(&finding.render_line(lang));
+            }
         }
         out
     }
 }
+
+const HISTORY_SEPARATOR: &str = "────────";
 
 const TOLERANCE: f64 = 0.002;
 
 fn close(measured: f64, wanted: u32) -> bool {
     let wanted = wanted as f64;
     (measured - wanted).abs() <= wanted * TOLERANCE
+}
+
+fn findings_from(failures: &[Failure]) -> Vec<Finding> {
+    let mut out: Vec<Finding> = Vec::new();
+    for failure in failures {
+        let finding = Finding::from(failure.clone());
+        if !out.contains(&finding) {
+            out.push(finding);
+        }
+    }
+    out
+}
+
+fn worst(findings: &[Finding]) -> Severity {
+    findings
+        .iter()
+        .map(|f| f.severity())
+        .max()
+        .unwrap_or(Severity::BitPerfect)
+}
+
+/// Veredicto cuando se agotó la escalera y no quedó ruta viva: es el único
+/// caso en que un fallo pinta la severidad. Nunca sale verde ni vacío.
+pub fn assess_exhausted(failures: &[Failure]) -> PathVerdict {
+    let mut findings = findings_from(failures);
+    if worst(&findings) == Severity::BitPerfect {
+        findings.push(Finding::new(Reason::Unmeasured));
+    }
+    findings.sort_by(|a, b| b.severity().cmp(&a.severity()));
+    let severity = worst(&findings);
+    PathVerdict {
+        severity,
+        findings,
+        history: Vec::new(),
+    }
 }
 
 pub fn assess(facts: &Facts) -> PathVerdict {
@@ -465,10 +567,6 @@ pub fn assess(facts: &Facts) -> PathVerdict {
         }
     };
 
-    // Evento ocurrido: entra con su detalle y con ningún otro.
-    if let Some(failure) = &facts.failure {
-        push(Finding::from(failure.clone()));
-    }
     if !facts.hw_device {
         push(Finding::new(Reason::PlugHw));
     }
@@ -478,19 +576,35 @@ pub fn assess(facts: &Facts) -> PathVerdict {
     if facts.carrier_rate == 0 {
         push(Finding::new(Reason::UnknownRate));
     }
+    // Va antes que las otras causas de Resampled para que quede el detalle.
+    // Con portadora 0 ya se informa UnknownRate: "→ 0 Hz" no aporta.
+    if facts.carrier_rate != 0 && facts.file_rate != facts.carrier_rate {
+        push(Finding::with_detail(
+            Reason::Resampled,
+            format!("{} → {} Hz", facts.file_rate, facts.carrier_rate),
+        ));
+    }
     match facts.negotiated_rate {
         None => push(Finding::new(Reason::UnknownRate)),
         Some(rate) if rate != facts.carrier_rate => push(Finding::new(Reason::Resampled)),
         Some(_) => {}
     }
-    match facts.measured_rate {
-        None => push(Finding::new(Reason::Unmeasured)),
-        Some(m) if !close(m, facts.carrier_rate) => push(Finding::new(Reason::Resampled)),
-        Some(_) => {}
+    if let Some(m) = facts.measured_rate {
+        if !close(m, facts.carrier_rate) {
+            push(Finding::new(Reason::Resampled));
+        }
     }
-    // Contenedor sin informar: se dice, y bloquea el verde.
-    if facts.written_format.is_none() {
-        push(Finding::new(Reason::Unmeasured));
+    // Sin medición, sin contenedor informado o sin testigo: se dice. Es nota
+    // verde solo si contenedor y tasa negociada confirman la ruta.
+    if facts.measured_rate.is_none() || facts.written_format.is_none() || facts.witness_lost {
+        let confirmed = facts.written_format.is_some()
+            && facts.negotiated_rate == Some(facts.carrier_rate)
+            && !facts.witness_lost;
+        let mut finding = Finding::new(Reason::Unmeasured);
+        if confirmed {
+            finding.severity = Severity::BitPerfect;
+        }
+        push(finding);
     }
     if facts.software_volume_db.abs() > 0.01 {
         push(Finding::with_detail(
@@ -548,19 +662,31 @@ pub fn assess(facts: &Facts) -> PathVerdict {
             }
         }
     }
+    // Entero que viajó en flotante: f32 tiene 24 bits de mantisa.
+    if facts.source_through_float {
+        if let SourceDepth::Integer(bits) = facts.source_depth {
+            push(Finding::new(if bits > 24 {
+                Reason::IntegerViaFloatLossy
+            } else {
+                Reason::IntegerViaFloat
+            }));
+        }
+    }
     // Pérdida: la dice el códec, no la profundidad.
     if facts.lossy_codec {
         push(Finding::new(Reason::LossySource));
     }
     findings.sort_by(|a, b| b.severity().cmp(&a.severity()));
 
-    let severity = findings
-        .iter()
-        .map(|f| f.severity())
-        .max()
-        .unwrap_or(Severity::BitPerfect);
+    // La severidad sale solo de la ruta viva: se calcula antes del historial.
+    let severity = worst(&findings);
+    let history = findings_from(&facts.failures);
 
-    PathVerdict { severity, findings }
+    PathVerdict {
+        severity,
+        findings,
+        history,
+    }
 }
 
 #[cfg(test)]
@@ -655,11 +781,21 @@ mod tests {
     }
 
     #[test]
-    fn unmeasured_is_never_green() {
+    fn unmeasured_confirmed_is_a_green_note() {
         let mut f = Facts::default();
         f.measured_rate = None;
         let v = assess(&f);
-        assert!(!v.is_bit_perfect());
+        assert!(v.is_bit_perfect());
+        assert_eq!(v.reasons(), &[Reason::Unmeasured]);
+    }
+
+    #[test]
+    fn unmeasured_unconfirmed_blocks_green() {
+        let mut f = Facts::default();
+        f.measured_rate = None;
+        f.written_format = None;
+        let v = assess(&f);
+        assert_eq!(v.severity(), Severity::Degraded);
         assert!(v.reasons().contains(&Reason::Unmeasured));
     }
 
@@ -708,6 +844,7 @@ mod tests {
         f.dsd_source = true;
         f.dsd_rate = Some(5_644_800);
         f.carrier_rate = carrier_for_dop(5_644_800).unwrap();
+        f.file_rate = f.carrier_rate;
         f.negotiated_rate = Some(f.carrier_rate);
         f.measured_rate = Some(f.carrier_rate as f64);
         f.dsd_output = DsdOutput::Dop;
@@ -723,6 +860,7 @@ mod tests {
         f.dsd_source = true;
         f.dsd_rate = Some(2_822_400);
         f.carrier_rate = carrier_for_dop(2_822_400).unwrap();
+        f.file_rate = f.carrier_rate;
         f.negotiated_rate = Some(f.carrier_rate);
         f.measured_rate = Some(f.carrier_rate as f64);
         f.dsd_output = DsdOutput::Dop;
@@ -735,6 +873,7 @@ mod tests {
         f.dsd_source = true;
         f.dsd_rate = Some(5_644_800);
         f.carrier_rate = 352_800;
+        f.file_rate = f.carrier_rate;
         f.negotiated_rate = Some(352_800);
         f.measured_rate = Some(352_800.0);
         f.dsd_output = DsdOutput::Dop;
@@ -854,17 +993,17 @@ mod tests {
     #[test]
     fn failure_is_pushed() {
         let mut f = Facts::default();
-        f.failure = Some(Failure::new(Reason::DeviceBusy));
-        assert!(assess(&f).reasons().contains(&Reason::DeviceBusy));
+        f.failures = vec![Failure::new(Reason::DeviceBusy)];
+        assert!(assess(&f).history().iter().any(|x| x.reason == Reason::DeviceBusy));
     }
 
     #[test]
     fn failure_detail_travels_with_its_reason() {
         let mut f = Facts::default();
-        f.failure = Some(Failure::with_detail(Reason::DeviceBusy, "EBUSY"));
+        f.failures = vec![Failure::with_detail(Reason::DeviceBusy, "EBUSY")];
         let v = assess(&f);
         let busy = v
-            .findings()
+            .history()
             .iter()
             .find(|x| x.reason == Reason::DeviceBusy)
             .expect("el fallo tiene que estar");
@@ -875,8 +1014,10 @@ mod tests {
     fn failure_detail_appears_once() {
         let mut f = Facts::default();
         f.software_volume_db = -6.0;
-        f.failure = Some(Failure::with_detail(Reason::DeviceBusy, "errno 16"));
-        let rendered = assess(&f).render(Lang::Es);
+        f.failures = vec![Failure::with_detail(Reason::DeviceBusy, "errno 16")];
+        let v = assess(&f);
+        assert_eq!(v.history().len(), 1);
+        let rendered = v.render(Lang::Es);
         assert_eq!(rendered.matches("errno 16").count(), 1, "{rendered}");
     }
 
@@ -971,6 +1112,7 @@ mod tests {
         f.dsd_source = true;
         f.dsd_rate = Some(5_644_800);
         f.carrier_rate = 176_400;
+        f.file_rate = 176_400;
         f.negotiated_rate = Some(176_400);
         f.measured_rate = Some(176_400.0);
         f.source_depth = SourceDepth::Integer(1);
@@ -1066,8 +1208,217 @@ mod tests {
 
     #[test]
     fn all_reasons_are_listed() {
-        assert_eq!(Reason::ALL.len(), 22);
+        assert_eq!(Reason::ALL.len(), 27);
         let unique: std::collections::HashSet<_> = Reason::ALL.iter().map(|r| r.code()).collect();
         assert_eq!(unique.len(), Reason::ALL.len());
+    }
+
+    // --- Unmeasured según lo confirmado ---
+
+    #[test]
+    fn unmeasured_with_other_negotiated_rate_blocks() {
+        let mut f = Facts::default();
+        f.measured_rate = None;
+        f.negotiated_rate = Some(48_000);
+        let v = assess(&f);
+        let u = v.findings().iter().find(|x| x.reason == Reason::Unmeasured).unwrap();
+        assert_eq!(u.severity(), Severity::Degraded);
+    }
+
+    #[test]
+    fn unmeasured_without_negotiation_blocks() {
+        let mut f = Facts::default();
+        f.measured_rate = None;
+        f.negotiated_rate = None;
+        let v = assess(&f);
+        let u = v.findings().iter().find(|x| x.reason == Reason::Unmeasured).unwrap();
+        assert_eq!(u.severity(), Severity::Degraded);
+    }
+
+    // --- testigo perdido ---
+
+    #[test]
+    fn witness_lost_defaults_false() {
+        assert!(!Facts::default().witness_lost);
+    }
+
+    #[test]
+    fn witness_lost_blocks_unmeasured() {
+        let mut f = Facts::default();
+        f.measured_rate = None;
+        f.witness_lost = true;
+        assert_eq!(assess(&f).severity(), Severity::Degraded);
+    }
+
+    #[test]
+    fn witness_lost_blocks_even_with_a_measurement() {
+        let mut f = Facts::default();
+        f.witness_lost = true;
+        let v = assess(&f);
+        assert_eq!(v.severity(), Severity::Degraded);
+        assert!(v.reasons().contains(&Reason::Unmeasured));
+    }
+
+    // --- tasa del archivo ---
+
+    #[test]
+    fn file_rate_defaults_to_44100() {
+        assert_eq!(Facts::default().file_rate, 44_100);
+    }
+
+    #[test]
+    fn file_rate_mismatch_is_resampled_with_detail() {
+        let mut f = Facts::default();
+        f.file_rate = 96_000;
+        f.carrier_rate = 88_200;
+        f.negotiated_rate = Some(88_200);
+        f.measured_rate = Some(88_200.0);
+        let v = assess(&f);
+        assert_eq!(v.severity(), Severity::NotBitPerfect);
+        assert_eq!(v.findings()[0].reason, Reason::Resampled);
+        assert_eq!(v.findings()[0].detail.as_deref(), Some("96000 → 88200 Hz"));
+    }
+
+    #[test]
+    fn file_rate_detail_survives_other_rate_mismatches() {
+        let mut f = Facts::default();
+        f.file_rate = 96_000;
+        f.negotiated_rate = Some(48_000);
+        let v = assess(&f);
+        assert_eq!(v.reasons(), &[Reason::Resampled]);
+        assert_eq!(v.findings()[0].detail.as_deref(), Some("96000 → 44100 Hz"));
+    }
+
+    #[test]
+    fn dop_at_half_carrier_is_resampled() {
+        let mut f = Facts::default();
+        f.dsd_source = true;
+        f.dsd_output = DsdOutput::Dop;
+        f.file_rate = 176_400;
+        f.carrier_rate = 88_200;
+        f.negotiated_rate = Some(88_200);
+        f.measured_rate = Some(88_200.0);
+        let v = assess(&f);
+        assert_eq!(v.severity(), Severity::NotBitPerfect);
+        assert_eq!(v.reasons(), &[Reason::Resampled]);
+        assert_eq!(v.findings()[0].detail.as_deref(), Some("176400 → 88200 Hz"));
+    }
+
+    // --- motivos nuevos ---
+
+    fn exhausted_with(reason: Reason) -> Severity {
+        assess_exhausted(&[Failure::new(reason)]).severity()
+    }
+
+    #[test]
+    fn rate_rejected_is_red() {
+        assert_eq!(exhausted_with(Reason::RateRejected), Severity::NotBitPerfect);
+    }
+
+    #[test]
+    fn format_rejected_is_red() {
+        assert_eq!(exhausted_with(Reason::FormatRejected), Severity::NotBitPerfect);
+    }
+
+    #[test]
+    fn xrun_is_red() {
+        assert_eq!(exhausted_with(Reason::Xrun), Severity::NotBitPerfect);
+    }
+
+    #[test]
+    fn integer_via_float_is_a_green_note() {
+        let mut f = Facts::default();
+        f.source_through_float = true;
+        let v = assess(&f);
+        assert!(v.is_bit_perfect());
+        assert_eq!(v.reasons(), &[Reason::IntegerViaFloat]);
+    }
+
+    #[test]
+    fn integer_over_24_bits_via_float_is_red() {
+        let mut f = Facts::default();
+        f.source_through_float = true;
+        f.source_depth = SourceDepth::Integer(32);
+        f.written_format = Some(SampleFormat::S32Le);
+        let v = assess(&f);
+        assert_eq!(v.severity(), Severity::NotBitPerfect);
+        assert_eq!(v.reasons(), &[Reason::IntegerViaFloatLossy]);
+    }
+
+    #[test]
+    fn float_source_is_not_integer_via_float() {
+        let mut f = Facts::default();
+        f.source_through_float = true;
+        f.source_depth = SourceDepth::Float(32);
+        f.written_format = Some(SampleFormat::S32Le);
+        assert_eq!(assess(&f).reasons(), &[Reason::InexactConversion]);
+    }
+
+    // --- historial ---
+
+    #[test]
+    fn history_does_not_poison_green() {
+        let mut f = Facts::default();
+        f.failures = vec![Failure::new(Reason::Xrun), Failure::new(Reason::DeviceBusy)];
+        let v = assess(&f);
+        assert!(v.is_bit_perfect());
+        assert!(v.findings().is_empty());
+        assert!(v.reasons().is_empty());
+        assert!(v.lines_en().is_empty());
+        assert_eq!(v.history().len(), 2);
+        assert_eq!(v.headline(Lang::En), "BIT-PERFECT");
+    }
+
+    #[test]
+    fn history_keeps_each_distinct_failure() {
+        let mut f = Facts::default();
+        let busy = Failure::with_detail(Reason::DeviceBusy, "hw:0");
+        f.failures = vec![
+            busy.clone(),
+            busy,
+            Failure::with_detail(Reason::DeviceBusy, "hw:1"),
+        ];
+        assert_eq!(assess(&f).history().len(), 2);
+    }
+
+    #[test]
+    fn render_puts_history_after_its_own_header() {
+        let mut f = Facts::default();
+        f.software_volume_db = -6.0;
+        f.failures = vec![Failure::new(Reason::Xrun)];
+        let text = assess(&f).render(Lang::Es);
+        let live = text.find("volumen por software").unwrap();
+        let separator = text.find(HISTORY_SEPARATOR).unwrap();
+        let header = text.find("Historial de intentos").unwrap();
+        let old = text.find("(xrun)").unwrap();
+        assert!(live < separator && separator < header && header < old, "{text}");
+    }
+
+    #[test]
+    fn render_without_history_has_no_separator() {
+        let text = assess(&Facts::default()).render(Lang::En);
+        assert!(!text.contains(HISTORY_SEPARATOR));
+        assert!(!text.contains("Attempt history"));
+    }
+
+    // --- escalera agotada ---
+
+    #[test]
+    fn assess_exhausted_paints_the_failures() {
+        let v = assess_exhausted(&[
+            Failure::new(Reason::DeviceBusy),
+            Failure::new(Reason::FormatRejected),
+        ]);
+        assert_eq!(v.severity(), Severity::NotBitPerfect);
+        assert_eq!(v.reasons(), &[Reason::FormatRejected, Reason::DeviceBusy]);
+        assert!(v.history().is_empty());
+    }
+
+    #[test]
+    fn assess_exhausted_without_failures_is_unmeasured() {
+        let v = assess_exhausted(&[]);
+        assert_eq!(v.severity(), Severity::Degraded);
+        assert_eq!(v.reasons(), &[Reason::Unmeasured]);
+        assert!(!v.render(Lang::Es).trim().is_empty());
     }
 }
