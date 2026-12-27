@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
-use crate::devices::{OutputDevice, enumerate};
+use crate::devices::{OutputDevice, SYS_SOUND, enumerate};
 use crate::hal::{DspState, Policy};
 use crate::nodes::{DumpSource, NodeLookup, PwDump, parse_dump, resolve};
 use crate::probe::PROC_ASOUND;
@@ -29,6 +29,7 @@ pub struct Entry {
 /// La foto de los dispositivos.
 pub struct Registry {
     proc_root: PathBuf,
+    sys_root: PathBuf,
     source: Box<dyn DumpSource>,
     /// `/proc/asound/cards` de la foto.
     cards: String,
@@ -37,12 +38,13 @@ pub struct Registry {
 
 impl Registry {
     pub fn system() -> Self {
-        Self::new(PathBuf::from(PROC_ASOUND), PwDump)
+        Self::new(PathBuf::from(PROC_ASOUND), PathBuf::from(SYS_SOUND), PwDump)
     }
 
-    pub fn new(proc_root: PathBuf, source: impl DumpSource + 'static) -> Self {
+    pub fn new(proc_root: PathBuf, sys_root: PathBuf, source: impl DumpSource + 'static) -> Self {
         let mut registry = Self {
             proc_root,
+            sys_root,
             source: Box::new(source),
             cards: String::new(),
             devices: Vec::new(),
@@ -68,7 +70,7 @@ impl Registry {
         if let Err(e) = &nodes {
             eprintln!("registry: {e}");
         }
-        self.devices = enumerate(&self.proc_root)
+        self.devices = enumerate(&self.proc_root, &self.sys_root)
             .into_iter()
             .map(|output| Entry {
                 node: match &nodes {
@@ -84,11 +86,12 @@ impl Registry {
         &self.devices
     }
 
+    /// Dos unidades sin serie que sirva comparten clave: devuelve la primera.
     pub fn find(&self, key: &DeviceKey, device: u32) -> Option<&Entry> {
         self
             .devices
             .iter()
-            .find(|e| e.output.key == *key && e.output.device == device)
+            .find(|e| e.output.key() == *key && e.output.device == device)
     }
 }
 
@@ -105,9 +108,13 @@ pub struct Route {
 /// presente. El DSP no es parte del perfil: lo pone quien llama.
 pub fn route(store: &ProfileStore, entry: &Entry, dsp: DspState) -> Result<Route> {
     let output = &entry.output;
-    let (profile, identity) = store.load_for(&output.key)?;
-    if identity != Identity::Unchanged {
-        eprintln!("registry: {}: {identity:?}", output.key.as_str());
+    let (profile, identity) = store.load_for(&output.ident)?;
+    if identity.is_notable() {
+        eprintln!(
+            "registry: {} ({}): {identity:?}",
+            output.key().as_str(),
+            output.ident.card_id
+        );
     }
     if entry.node.name().is_none() {
         eprintln!("registry: el servidor va sin NODE=: {:?}", entry.node);
@@ -125,7 +132,8 @@ pub fn route(store: &ProfileStore, entry: &Entry, dsp: DspState) -> Result<Route
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devices::tests::proc;
+    use crate::devices::tests::{proc, sys};
+    use crate::profile::Strength;
     use crate::nodes::tests::{alpha, dump};
     use std::fs;
     use std::sync::Arc;
@@ -142,7 +150,7 @@ mod tests {
 
     fn registry(tag: &str, json: String) -> (Registry, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
-        (Registry::new(proc(tag), Fixed(json, calls.clone())), calls)
+        (Registry::new(proc(tag), sys(tag), Fixed(json, calls.clone())), calls)
     }
 
     #[test]
@@ -160,20 +168,21 @@ mod tests {
         let path = std::env::temp_dir().join(format!("aurum-route-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         let store = ProfileStore::open(path.join("profiles.db")).unwrap();
-        let key = DeviceKey::new("Alpha").with_usbid(Some("2972:0035"));
+        let key = r.devices()[1].output.key();
+        assert_eq!(key.as_str(), "USB=2972:0035:FA101293");
         let mut entry = r.find(&key, 0).unwrap().clone();
 
         let off = route(&store, &entry, DspState::default()).unwrap();
         assert!(!off.policy.exclusive);
         assert_eq!(off.node, entry.node);
-        store.set_exclusive(&entry.output.key, true).unwrap();
+        store.set_exclusive(&entry.output.ident, true).unwrap();
         assert!(route(&store, &entry, DspState::default()).unwrap().policy.exclusive);
 
-        // Otro DAC con el mismo id: su propio perfil, sin opt-in.
-        entry.output.key = key.with_usbid(Some("1111:2222"));
+        // Otra unidad con el mismo id ALSA: su propio perfil, sin opt-in.
+        entry.output.ident.serial = crate::profile::Serial::Usable("OTRA1".into());
         let other = route(&store, &entry, DspState::default()).unwrap();
         assert!(!other.policy.exclusive);
-        assert_eq!(other.identity, Identity::Unchanged);
+        assert_eq!(other.identity.strength, Strength::Unit);
         drop(store);
         let _ = fs::remove_dir_all(&path);
     }

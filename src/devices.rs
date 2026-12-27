@@ -1,32 +1,38 @@
 // src/devices.rs
-//! Qué PCM de salida hay y qué acepta cada uno. Sale todo de `/proc/asound`:
-//! no abre ningún PCM, así que no ocupa `hw:` ni deja historial.
+//! Qué PCM de salida hay y qué acepta cada uno. Sale de `/proc/asound`, y el
+//! número de serie de sysfs: no abre ningún PCM, así que no ocupa `hw:` ni
+//! deja historial.
 #![allow(dead_code)]
 
 use std::path::Path;
 
 use crate::hal::{Caps, DevicePath, FormatRates, RateInterval, RateSet};
 use crate::probe::{Altset, Device, scan};
-use crate::profile::{DeviceKey, DeviceProfile, RateVerdict};
+use crate::profile::{DeviceIdent, DeviceKey, DeviceProfile, RateVerdict, Serial};
 
-/// Un PCM de reproducción. La clave del perfil es por tarjeta y `usbid`: los
-/// PCM de una misma tarjeta comparten perfil.
+/// Las tarjetas en sysfs, donde `cardN/device` es la interfaz USB.
+pub const SYS_SOUND: &str = "/sys/class/sound";
+
+/// Un PCM de reproducción. El perfil es por dispositivo: los PCM de una misma
+/// tarjeta lo comparten.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputDevice {
-    pub key: DeviceKey,
+    pub ident: DeviceIdent,
     /// Índice ALSA. Vale solo para este sondeo.
     pub card: u32,
     pub device: u32,
     pub card_name: String,
     pub path: DevicePath,
-    /// `vendor:product`. `None` si la tarjeta no es USB o no se pudo leer.
-    pub usbid: Option<String>,
     /// `None`: la tarjeta no publica descriptores (no es USB). Capacidad
     /// desconocida.
     pub descriptors: Option<Device>,
 }
 
 impl OutputDevice {
+    pub fn key(&self) -> DeviceKey {
+        self.ident.key()
+    }
+
     /// `None` si la capacidad no se conoce.
     pub fn caps(&self, profile: &DeviceProfile) -> Option<Caps> {
         caps(self.descriptors.as_ref()?, profile)
@@ -42,11 +48,30 @@ fn read_usbid(card: &Path) -> Option<String> {
     (hex(vendor) && hex(product)).then_some(id)
 }
 
-pub fn enumerate(root: &Path) -> Vec<OutputDevice> {
+/// La serie está en el dispositivo USB, el padre de la interfaz a la que
+/// apunta `cardN/device`. El `..` lo resuelve el kernel después del enlace.
+fn read_serial(sys_root: &Path, card: u32) -> Serial {
+    let path = sys_root.join(format!("card{card}/device/../serial"));
+    match std::fs::read(path) {
+        Ok(bytes) => Serial::parse(&String::from_utf8_lossy(&bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Serial::Absent,
+        Err(e) => Serial::Unreadable(e.to_string()),
+    }
+}
+
+pub fn enumerate(root: &Path, sys_root: &Path) -> Vec<OutputDevice> {
     let mut out = Vec::new();
     for card in scan(root) {
         let dir = root.join(format!("card{}", card.index));
         let usbid = read_usbid(&dir);
+        let ident = DeviceIdent {
+            card_id: card.id.clone(),
+            serial: match usbid {
+                Some(_) => read_serial(sys_root, card.index),
+                None => Serial::Absent,
+            },
+            usbid,
+        };
         let mut numbers: Vec<u32> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -66,12 +91,11 @@ pub fn enumerate(root: &Path) -> Vec<OutputDevice> {
         numbers.dedup();
         for device in numbers {
             out.push(OutputDevice {
-                key: DeviceKey::from_card(&card).with_usbid(usbid.as_deref()),
+                ident: ident.clone(),
                 card: card.index,
                 device,
                 card_name: card.name.clone(),
                 path: DevicePath(card.hw_name(device)),
-                usbid: usbid.clone(),
                 descriptors: card.devices.iter().find(|d| d.device == device).cloned(),
             });
         }
@@ -117,6 +141,10 @@ pub fn caps(descriptors: &Device, profile: &DeviceProfile) -> Option<Caps> {
     Some(Caps {
         formats,
         max_channels,
+        // Para cuando haya escalones DSD: un DAC USB sin `usbid` legible no
+        // debe permitir nativo. Un dispositivo con descriptores es USB; sin
+        // `usbid` su clave es `CARD=<id>`, que no tiene las tasas medidas, y
+        // una `Degraded` se vería como `Untested`. Hoy DSD va solo a Shared.
         native_dsd: descriptors.has_native_dsd(),
         // El probe no las conoce: salen de lo que se midió y guardó.
         degraded_dsd_rates: profile
@@ -194,11 +222,68 @@ Capture:
         root
     }
 
+    /// Árbol sysfs falso con la forma del real: `cardN/device` es un enlace a
+    /// la interfaz y la serie está un nivel más arriba. Devuelve la raíz de
+    /// las tarjetas. `card1` tiene serie.
+    pub(crate) fn sys(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("aurum-sys-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for card in 0..4 {
+            let interface = root.join(format!("usb/{card}/{card}:1.0"));
+            let entry = root.join(format!("sound/card{card}"));
+            fs::create_dir_all(&interface).unwrap();
+            fs::create_dir_all(&entry).unwrap();
+            std::os::unix::fs::symlink(interface, entry.join("device")).unwrap();
+        }
+        fs::write(root.join("usb/1/serial"), "FA101293\n").unwrap();
+        root.join("sound")
+    }
+
+    #[test]
+    fn serial_is_read_through_the_device_link() {
+        let proc = proc("serial");
+        fs::write(proc.join("card2/usbid"), "2972:0035\n").unwrap();
+        let sys = sys("serial");
+        // La PCH no es USB: aunque hubiera un archivo, no se lee.
+        fs::write(sys.join("../usb/0/serial"), "NOLEER1\n").unwrap();
+        let found = enumerate(&proc, &sys);
+        let keys: Vec<String> = found.iter().map(|d| d.key().as_str().to_string()).collect();
+        assert_eq!(keys, ["CARD=PCH", "USB=2972:0035:FA101293", "USB=2972:0035"]);
+        assert_eq!(found[2].ident.serial, Serial::Absent);
+    }
+
+    #[test]
+    fn bad_serials_never_reach_the_key() {
+        let proc = proc("bad-serial");
+        let sys = sys("bad-serial");
+        let serial = |raw: &[u8]| {
+            fs::write(sys.join("../usb/1/serial"), raw).unwrap();
+            enumerate(&proc, &sys)[1].clone()
+        };
+        for generic in ["0000", "00000001", "12345678", "0123456789ABCDEF", "ffffffff"] {
+            let found = serial(generic.as_bytes());
+            assert_eq!(found.ident.serial, Serial::Generic(generic.into()), "{generic}");
+            assert_eq!(found.key().as_str(), "USB=2972:0035");
+        }
+        let long = "A1".repeat(64);
+        for bad in [&b""[..], b"  \n", b"AB CD", b"AB\0CD", b"\xff\xfe", long.as_bytes()] {
+            let found = serial(bad);
+            assert!(matches!(found.ident.serial, Serial::Invalid(_)), "{bad:?}");
+            assert_eq!(found.key().as_str(), "USB=2972:0035");
+        }
+        assert_eq!(serial(b"A:b+1_2\n").key().as_str(), "USB=2972:0035:A:b+1_2");
+        // Está pero no se lee.
+        fs::remove_file(sys.join("../usb/1/serial")).unwrap();
+        fs::create_dir(sys.join("../usb/1/serial")).unwrap();
+        let found = enumerate(&proc, &sys)[1].clone();
+        assert!(matches!(found.ident.serial, Serial::Unreadable(_)));
+    }
+
     #[test]
     fn lists_playback_devices_with_the_profile_key() {
-        let found = enumerate(&proc("list"));
-        let keys: Vec<&str> = found.iter().map(|d| d.key.as_str()).collect();
-        assert_eq!(keys, ["CARD=PCH", "CARD=Alpha+2972:0035", "CARD=Beta"]);
+        let found = enumerate(&proc("list"), &sys("list"));
+        let keys: Vec<String> = found.iter().map(|d| d.key().as_str().to_string()).collect();
+        assert_eq!(keys, ["CARD=PCH", "USB=2972:0035:FA101293", "CARD=Beta"]);
         assert_eq!(found[1].path.0, "hw:CARD=Alpha,DEV=0");
     }
 
@@ -206,13 +291,16 @@ Capture:
     fn usbid_is_read_when_it_exists() {
         let root = proc("usbid");
         fs::write(root.join("card2/usbid"), "basura\n").unwrap();
-        let ids: Vec<Option<String>> = enumerate(&root).into_iter().map(|d| d.usbid).collect();
+        let ids: Vec<Option<String>> = enumerate(&root, &sys("usbid"))
+            .into_iter()
+            .map(|d| d.ident.usbid)
+            .collect();
         assert_eq!(ids, [None, Some("2972:0035".to_string()), None]);
     }
 
     #[test]
     fn caps_come_from_the_pcm_altsets() {
-        let found = enumerate(&proc("caps"));
+        let found = enumerate(&proc("caps"), &sys("caps"));
         let caps = found[1].caps(&DeviceProfile::default()).unwrap();
         let formats: Vec<SampleFormat> = caps.formats.iter().map(|f| f.format).collect();
         assert_eq!(formats, [SampleFormat::S16Le, SampleFormat::S32Le]);
@@ -228,13 +316,13 @@ Capture:
 
     #[test]
     fn caps_are_unknown_without_descriptors() {
-        let found = enumerate(&proc("unknown"));
+        let found = enumerate(&proc("unknown"), &sys("unknown"));
         assert_eq!(found[0].caps(&DeviceProfile::default()), None);
     }
 
     #[test]
     fn degraded_rates_come_from_the_profile() {
-        let found = enumerate(&proc("degraded"));
+        let found = enumerate(&proc("degraded"), &sys("degraded"));
         let mut profile = DeviceProfile::default();
         profile.dsd_native.insert(11_289_600, RateVerdict::Degraded);
         profile.dsd_native.insert(2_822_400, RateVerdict::Clean);
