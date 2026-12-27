@@ -16,6 +16,8 @@ mod verdict;
 mod profile;
 mod packer;
 mod hal;
+mod ladder;
+mod engine;
 
 use anyhow::Result;
 use app::App;

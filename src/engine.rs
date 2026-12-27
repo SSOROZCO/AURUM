@@ -1,0 +1,495 @@
+// src/engine.rs
+//! El motor: recorre la escalera sobre dos sinks y traduce sus reportes a
+//! `Facts`. El sink no opina; el veredicto se recalcula en cada pedido.
+//!
+//! En DSD, `Intent::file_rate` es la tasa PCM de la conversión, y `write`
+//! recibe ya el PCM.
+//!
+//! No remuestrea: los bloques que recibe `write` ya vienen a la tasa del
+//! intento ganador (`attempt().rate`).
+#![allow(dead_code)]
+
+use crate::hal::{
+    Attempt, Caps, Intent, PcmSink, Policy, Prepared, SinkError, SinkErrorKind, Target, Written,
+};
+use crate::ladder::ladder;
+use crate::packer::{Packer, SampleBlock, SourceBlock, ramp};
+use crate::verdict::{
+    DsdOutput, Facts, Failure, PathVerdict, SourceDepth, assess, assess_exhausted,
+};
+
+const RAMP_STEPS: u32 = 4096;
+
+/// La ruta viva.
+struct Active {
+    attempt: Attempt,
+    prepared: Prepared,
+    packer: Packer,
+    intent: Intent,
+    policy: Policy,
+    native_dsd: bool,
+    paused: bool,
+    /// Alguna vez hubo medición: si después falta, se perdió el testigo.
+    measured: bool,
+    through_float: bool,
+}
+
+pub struct Engine {
+    exclusive: Box<dyn PcmSink>,
+    server: Box<dyn PcmSink>,
+    active: Option<Active>,
+    failures: Vec<Failure>,
+}
+
+/// Rampa del mismo tipo de bloque que va a entregar una fuente así.
+fn probe(packer: &Packer, depth: SourceDepth) -> Result<(), SinkError> {
+    let report = match depth {
+        SourceDepth::Float(_) => {
+            let floats: Vec<f32> = ramp(24, RAMP_STEPS)
+                .iter()
+                .map(|&v| v as f32 / 8_388_608.0)
+                .collect();
+            packer.probe(&SourceBlock::F32(&floats))
+        }
+        SourceDepth::Integer(0..=16) => {
+            let shorts: Vec<i16> = ramp(16, RAMP_STEPS).iter().map(|&v| v as i16).collect();
+            packer.probe(&SourceBlock::S16(&shorts))
+        }
+        SourceDepth::Integer(17..=24) => {
+            packer.probe(&SourceBlock::S24In32(&ramp(24, RAMP_STEPS)))
+        }
+        SourceDepth::Integer(_) => packer.probe(&SourceBlock::S32(&ramp(32, RAMP_STEPS))),
+    };
+    if report.passed() {
+        Ok(())
+    } else {
+        Err(report
+            .error
+            .unwrap_or_else(|| SinkError::new(SinkErrorKind::PackFailed)))
+    }
+}
+
+fn no_route() -> SinkError {
+    SinkError::new(SinkErrorKind::OpenFailed)
+}
+
+impl Engine {
+    pub fn new(exclusive: Box<dyn PcmSink>, server: Box<dyn PcmSink>) -> Self {
+        Self {
+            exclusive,
+            server,
+            active: None,
+            failures: Vec::new(),
+        }
+    }
+
+    /// El intento que ganó, si hay ruta viva.
+    pub fn attempt(&self) -> Option<&Attempt> {
+        self.active.as_ref().map(|a| &a.attempt)
+    }
+
+    /// Suelta lo anterior y recorre la escalera: gana el primero que prepara.
+    pub fn play(&mut self, intent: &Intent, caps: &Caps, policy: &Policy) -> PathVerdict {
+        self.stop();
+        for attempt in ladder(intent, caps, policy, self.exclusive.device()) {
+            let sink = match attempt.target {
+                Target::Exclusive(_) => &mut self.exclusive,
+                Target::Server => &mut self.server,
+            };
+            let result = Packer::new(attempt.format, intent.depth).and_then(|packer| {
+                probe(&packer, intent.depth)?;
+                Ok((sink.prepare(&attempt)?, packer))
+            });
+            match result {
+                Ok((prepared, packer)) => {
+                    self.active = Some(Active {
+                        attempt,
+                        prepared,
+                        packer,
+                        intent: intent.clone(),
+                        policy: policy.clone(),
+                        native_dsd: caps.native_dsd,
+                        paused: false,
+                        measured: false,
+                        through_float: false,
+                    });
+                    break;
+                }
+                Err(error) => self.failures.extend(error.to_failure()),
+            }
+        }
+        self.verdict()
+    }
+
+    pub fn verdict(&mut self) -> PathVerdict {
+        let Some(active) = self.active.as_mut() else {
+            return assess_exhausted(&self.failures);
+        };
+        let (sink, exclusive) = match active.attempt.target {
+            Target::Exclusive(_) => (&mut self.exclusive, true),
+            Target::Server => (&mut self.server, false),
+        };
+        let measured_rate = sink.momentary_hz();
+        active.measured |= measured_rate.is_some();
+        // En pausa no hay frecuencia que leer: eso no es perder el testigo.
+        let witness_lost = active.measured && measured_rate.is_none() && !active.paused;
+        let dsp = &active.policy.dsp;
+        let dsd = active.intent.dsd_rate.is_some();
+        // El PCM que sale de un DSD no tiene "bits de origen": comparar contra
+        // el bit del DSD inventaría un relleno con ceros.
+        let source_depth = match active.attempt.format.bits() {
+            Some(bits) if dsd => SourceDepth::Integer(bits),
+            _ => active.intent.depth,
+        };
+        assess(&Facts {
+            exclusive,
+            // Al servidor lo señala `exclusive`; no es además un plugin.
+            hw_device: !exclusive || sink.device().0.starts_with("hw:"),
+            carrier_rate: active.attempt.rate,
+            file_rate: active.intent.file_rate,
+            dsd_rate: active.intent.dsd_rate,
+            source_depth,
+            negotiated_rate: active.prepared.rate,
+            measured_rate,
+            written_format: active.prepared.format,
+            dsd_source: dsd,
+            dsd_output: if dsd { DsdOutput::Pcm } else { DsdOutput::None },
+            native_dsd_available: active.native_dsd,
+            software_volume_db: dsp.volume_db,
+            replay_gain: dsp.replay_gain,
+            replay_gain_db: dsp.replay_gain_db,
+            dsp_active: dsp.crossfade,
+            eq_bands: dsp.eq_bands,
+            rate_degraded: false,
+            rate_unstable: false,
+            xruns: sink.xruns(),
+            lossy_codec: active.intent.lossy,
+            failures: self.failures.clone(),
+            witness_lost,
+            source_through_float: active.through_float && !dsd,
+        })
+    }
+
+    pub fn write(&mut self, src: &SourceBlock<'_>) -> Result<Written, SinkError> {
+        let active = self.active.as_mut().ok_or_else(no_route)?;
+        let sink = match active.attempt.target {
+            Target::Exclusive(_) => &mut self.exclusive,
+            Target::Server => &mut self.server,
+        };
+        let mut block = SampleBlock::S16(&[]);
+        active.packer.pack(src, &mut block)?;
+        match sink.write(&block) {
+            Ok(written) => {
+                active.through_float |= matches!(src, SourceBlock::F32(_));
+                Ok(written)
+            }
+            Err(error) => Err(self.fail_route(error)),
+        }
+    }
+
+    pub fn pause(&mut self) -> Result<(), SinkError> {
+        self.set_paused(true)
+    }
+
+    pub fn resume(&mut self) -> Result<(), SinkError> {
+        self.set_paused(false)
+    }
+
+    fn set_paused(&mut self, paused: bool) -> Result<(), SinkError> {
+        let active = self.active.as_mut().ok_or_else(no_route)?;
+        let sink = match active.attempt.target {
+            Target::Exclusive(_) => &mut self.exclusive,
+            Target::Server => &mut self.server,
+        };
+        let result = if paused { sink.pause() } else { sink.resume() };
+        match result {
+            Ok(()) => {
+                active.paused = paused;
+                Ok(())
+            }
+            Err(error) => Err(self.fail_route(error)),
+        }
+    }
+
+    /// Si el dispositivo se fue ya no hay ruta viva: queda el fallo.
+    fn fail_route(&mut self, error: SinkError) -> SinkError {
+        if error.kind == SinkErrorKind::Gone {
+            self.exclusive.stop();
+            self.server.stop();
+            self.active = None;
+            self.failures.extend(error.to_failure());
+        }
+        error
+    }
+
+    /// Suelta al instante y olvida el tema, con sus fallos y sus cortes.
+    pub fn stop(&mut self) {
+        self.exclusive.stop();
+        self.server.stop();
+        self.active = None;
+        self.failures.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hal::{
+        DevicePath, FakeCaps, FakeSink, Fault, Point, RateSet, RungId, Script,
+    };
+    use crate::probe::SampleFormat;
+    use crate::verdict::{Reason, Severity};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    type Log = Arc<Mutex<Vec<Target>>>;
+
+    /// Anota qué le llega a cada sink. El de servidor, además, hace de
+    /// servidor falso: `FakeSink` solo acepta destinos exclusivos.
+    struct Spy {
+        inner: FakeSink,
+        server: bool,
+        log: Log,
+    }
+
+    impl PcmSink for Spy {
+        fn device(&self) -> &DevicePath {
+            self.inner.device()
+        }
+        fn prepare(&mut self, attempt: &Attempt) -> Result<Prepared, SinkError> {
+            self.log.lock().unwrap().push(attempt.target.clone());
+            let mut a = attempt.clone();
+            if self.server && a.target == Target::Server {
+                a.target = Target::Exclusive(self.inner.device().clone());
+            }
+            self.inner.prepare(&a)
+        }
+        fn write(&mut self, block: &SampleBlock<'_>) -> Result<Written, SinkError> {
+            self.inner.write(block)
+        }
+        fn momentary_hz(&mut self) -> Option<f64> {
+            self.inner.momentary_hz()
+        }
+        fn pause(&mut self) -> Result<(), SinkError> {
+            self.inner.pause()
+        }
+        fn resume(&mut self) -> Result<(), SinkError> {
+            self.inner.resume()
+        }
+        fn drain(&mut self) -> Result<(), SinkError> {
+            self.inner.drain()
+        }
+        fn stop(&mut self) {
+            self.inner.stop()
+        }
+        fn xruns(&self) -> u64 {
+            self.inner.xruns()
+        }
+    }
+
+    struct Rig {
+        engine: Engine,
+        exclusive_log: Log,
+        server_log: Log,
+        held: Arc<AtomicBool>,
+    }
+
+    fn rig(exclusive: Script, server: Script) -> Rig {
+        let device = DevicePath("hw:CARD=Q1,DEV=0".into());
+        let ex = FakeSink::new(device, FakeCaps::q1(true), exclusive);
+        let held = ex.held();
+        let server_caps = Caps {
+            formats: vec![SampleFormat::S16Le, SampleFormat::S24_3Le, SampleFormat::S32Le],
+            ..FakeCaps::q1(false)
+        };
+        let sv = FakeSink::new(DevicePath("server".into()), server_caps, server);
+        let exclusive_log = Log::default();
+        let server_log = Log::default();
+        let engine = Engine::new(
+            Box::new(Spy { inner: ex, server: false, log: exclusive_log.clone() }),
+            Box::new(Spy { inner: sv, server: true, log: server_log.clone() }),
+        );
+        Rig { engine, exclusive_log, server_log, held }
+    }
+
+    fn intent(bits: u32) -> Intent {
+        Intent {
+            channels: 2,
+            file_rate: 44_100,
+            dsd_rate: None,
+            depth: SourceDepth::Integer(bits),
+            lossy: false,
+        }
+    }
+
+    fn play(r: &mut Rig, bits: u32) -> PathVerdict {
+        r.engine.play(&intent(bits), &FakeCaps::q1(true), &Policy::default())
+    }
+
+    fn fail(kind: SinkErrorKind) -> Fault {
+        Fault::Fail(SinkError::new(kind))
+    }
+
+    fn rung(r: &Rig) -> Option<RungId> {
+        r.engine.attempt().map(|a| a.rung)
+    }
+
+    #[test]
+    fn server_attempts_never_reach_the_exclusive_sink() {
+        let script = Script::new().push(RungId::Exact, Point::Open, fail(SinkErrorKind::Busy));
+        let mut r = rig(script, Script::new());
+        let v = play(&mut r, 24);
+        assert_eq!(rung(&r), Some(RungId::Shared));
+        assert!(v.reasons().contains(&Reason::SharedServer));
+        assert!(!v.reasons().contains(&Reason::PlugHw));
+        assert!(!r.exclusive_log.lock().unwrap().contains(&Target::Server));
+        assert_eq!(*r.server_log.lock().unwrap(), [Target::Server]);
+        assert!(!r.held.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn resampled_wins_outright_and_busy_exact_leaves_history() {
+        // Tasa que el Q1 no tiene: Resampled de entrada, sin fallos.
+        let mut r = rig(Script::new(), Script::new());
+        let mut high = intent(24);
+        high.file_rate = 705_600;
+        let v = r.engine.play(&high, &FakeCaps::q1(true), &Policy::default());
+        assert_eq!(rung(&r), Some(RungId::Resampled));
+        assert_eq!(r.engine.attempt().map(|a| a.rate), Some(352_800));
+        assert_eq!(v.severity(), Severity::NotBitPerfect);
+        assert!(v.reasons().contains(&Reason::Resampled));
+        assert!(v.history().is_empty());
+
+        // Exact ocupado: cae a Shared y el fallo queda en el historial.
+        let script = Script::new().push(RungId::Exact, Point::Open, fail(SinkErrorKind::Busy));
+        let mut r = rig(script, Script::new());
+        let v = play(&mut r, 24);
+        assert_eq!(rung(&r), Some(RungId::Shared));
+        assert_eq!(v.severity(), Severity::Degraded);
+        assert_eq!(v.history().len(), 1);
+        assert_eq!(v.history()[0].reason, Reason::DeviceBusy);
+    }
+
+    #[test]
+    fn counted_xrun_reaches_facts_and_paints() {
+        let script = Script::new().push(
+            RungId::Exact,
+            Point::WriteAfter,
+            fail(SinkErrorKind::Xrun),
+        );
+        let mut r = rig(script, Script::new());
+        assert!(play(&mut r, 24).is_bit_perfect());
+        r.engine.write(&SourceBlock::S24In32(&[1, 2])).unwrap();
+        r.engine.write(&SourceBlock::S24In32(&[3, 4])).unwrap();
+        let v = r.engine.verdict();
+        assert_eq!(v.severity(), Severity::NotBitPerfect);
+        let xrun = v.findings().iter().find(|f| f.reason == Reason::Xrun).unwrap();
+        assert_eq!(xrun.detail.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn exhausted_ladder_reports_every_failure() {
+        let script = Script::new().push(RungId::Exact, Point::Open, fail(SinkErrorKind::Busy));
+        let server = Script::new().push(
+            RungId::Shared,
+            Point::Open,
+            fail(SinkErrorKind::OpenFailed),
+        );
+        let mut r = rig(script, server);
+        let v = play(&mut r, 24);
+        assert_eq!(rung(&r), None);
+        assert_eq!(v.severity(), Severity::Degraded);
+        assert_eq!(v.reasons(), &[Reason::DeviceBusy, Reason::DeviceOpenFailed]);
+        assert!(r.engine.write(&SourceBlock::S24In32(&[0, 0])).is_err());
+    }
+
+    #[test]
+    fn failed_probe_never_prepares() {
+        // 33 bits no entran en ningún bloque: la rampa no puede pasar.
+        let mut r = rig(Script::new(), Script::new());
+        let v = play(&mut r, 33);
+        assert_eq!(v.reasons(), &[Reason::PackFailed]);
+        assert!(r.exclusive_log.lock().unwrap().is_empty());
+        assert!(r.server_log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn pause_holds_and_stop_releases() {
+        let mut r = rig(Script::new(), Script::new());
+        play(&mut r, 16);
+        r.engine.pause().unwrap();
+        assert!(r.held.load(Ordering::SeqCst));
+        assert!(r.engine.verdict().is_bit_perfect());
+        r.engine.resume().unwrap();
+        r.engine.stop();
+        assert!(!r.held.load(Ordering::SeqCst));
+        assert_eq!(r.engine.verdict().reasons(), &[Reason::Unmeasured]);
+    }
+
+    #[test]
+    fn device_gone_while_writing_drops_the_route() {
+        let script = Script::new().push(
+            RungId::Exact,
+            Point::WriteAfter,
+            fail(SinkErrorKind::Gone),
+        );
+        let mut r = rig(script, Script::new());
+        play(&mut r, 16);
+        assert!(r.engine.write(&SourceBlock::S16(&[0, 0])).is_err());
+        assert_eq!(rung(&r), None);
+        assert_eq!(r.engine.verdict().reasons(), &[Reason::DeviceGone]);
+        assert!(!r.held.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn lost_witness_blocks_green() {
+        let script = Script::new()
+            .push(RungId::Exact, Point::Momentary, Fault::Pass)
+            .push(RungId::Exact, Point::Momentary, Fault::Hz(None));
+        let mut r = rig(script, Script::new());
+        assert!(play(&mut r, 16).is_bit_perfect());
+        let v = r.engine.verdict();
+        assert_eq!(v.severity(), Severity::Degraded);
+        assert!(v.reasons().contains(&Reason::Unmeasured));
+    }
+
+    #[test]
+    fn float_block_from_an_integer_source_is_declared() {
+        let mut r = rig(Script::new(), Script::new());
+        play(&mut r, 16);
+        r.engine.write(&SourceBlock::F32(&[0.0, 0.0])).unwrap();
+        assert!(r.engine.verdict().reasons().contains(&Reason::IntegerViaFloat));
+    }
+
+    #[test]
+    fn dsd_is_never_silence_and_says_it_is_pcm() {
+        let mut r = rig(Script::new(), Script::new());
+        let dsd = Intent {
+            file_rate: 176_400,
+            dsd_rate: Some(2_822_400),
+            ..intent(1)
+        };
+        let v = r.engine.play(&dsd, &FakeCaps::q1(true), &Policy::default());
+        assert_eq!(rung(&r), Some(RungId::Shared));
+        r.engine.write(&SourceBlock::F32(&[0.0, 0.0])).unwrap();
+        for v in [v, r.engine.verdict()] {
+            assert_eq!(v.severity(), Severity::NotBitPerfect);
+            assert!(v.reasons().contains(&Reason::DsdToPcm));
+            assert!(!v.reasons().contains(&Reason::BitDepthPadded));
+            assert!(!v.reasons().contains(&Reason::IntegerViaFloat));
+            assert!(!v.reasons().contains(&Reason::IntegerViaFloatLossy));
+        }
+    }
+
+    #[test]
+    fn rates_outside_the_device_end_in_the_server() {
+        let mut r = rig(Script::new(), Script::new());
+        let caps = Caps {
+            rates: RateSet::default(),
+            ..FakeCaps::q1(true)
+        };
+        r.engine.play(&intent(16), &caps, &Policy::default());
+        assert_eq!(rung(&r), Some(RungId::Shared));
+        assert!(r.exclusive_log.lock().unwrap().is_empty());
+    }
+}
