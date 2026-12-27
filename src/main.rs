@@ -18,6 +18,7 @@ mod packer;
 mod hal;
 mod ladder;
 mod engine;
+mod session;
 mod decode;
 mod ring;
 mod resample;
