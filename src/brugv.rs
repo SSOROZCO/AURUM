@@ -32,14 +32,14 @@ pub fn table_size(fin: u32, fout: u32) -> usize {
     l * taps
 }
 
-struct Core {
-    l: usize, m: usize, taps: usize,
+pub(crate) struct Core {
+    pub(crate) l: usize, pub(crate) m: usize, pub(crate) taps: usize,
     phases: Arc<[f32]>,
     hist: Vec<f32>, cap: usize, hpos: usize,
-    out_n: u64, queue: VecDeque<f32>,
+    out_n: u64, pub(crate) queue: VecDeque<f32>,
 }
 impl Core {
-    fn new(fin: u32, fout: u32) -> Self {
+    pub(crate) fn new(fin: u32, fout: u32) -> Self {
         let g = gcd(fin, fout);
         let (l, m) = ((fout / g) as usize, (fin / g) as usize);
         let fmin = fin.min(fout) as f64;
@@ -71,17 +71,17 @@ impl Core {
         Self { l, m, taps, phases: phases.into(), hist: vec![0.0; cap * 2], cap,
                hpos: 0, out_n: 0, queue: VecDeque::new() }
     }
-    fn share_from(first: &Core) -> Core {
+    pub(crate) fn share_from(first: &Core) -> Core {
         Core { l: first.l, m: first.m, taps: first.taps,
                phases: Arc::clone(&first.phases),
                hist: vec![0.0; first.cap * 2], cap: first.cap,
                hpos: 0, out_n: 0, queue: VecDeque::new() }
     }
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         for v in self.hist.iter_mut() { *v = 0.0; }
         self.hpos = 0; self.out_n = 0; self.queue.clear();
     }
-    fn push(&mut self, s: f32) {
+    pub(crate) fn push(&mut self, s: f32) {
         self.hist[self.hpos % self.cap] = s;
         self.hist[self.hpos % self.cap + self.cap] = s;
         self.hpos += 1;
