@@ -79,7 +79,8 @@ pub enum Serial {
     Usable(String),
     /// El dispositivo no publica ninguno.
     Absent,
-    /// El archivo está pero no se pudo leer.
+    /// El archivo está pero no se pudo leer. Puede pasar: no se muda ni se
+    /// crea ningún registro.
     Unreadable(String),
     /// De relleno, igual en muchas unidades: `0000`, `12345678`.
     Generic(String),
@@ -137,6 +138,11 @@ pub enum Strength {
 }
 
 impl DeviceIdent {
+    /// USB con archivo de serie que no se pudo leer.
+    fn serial_unreadable(&self) -> bool {
+        self.usbid.is_some() && matches!(self.serial, Serial::Unreadable(_))
+    }
+
     pub fn key(&self) -> DeviceKey {
         match (&self.usbid, &self.serial) {
             (Some(usbid), Serial::Usable(serial)) => DeviceKey::usb(usbid, Some(serial)),
@@ -209,6 +215,8 @@ pub struct Identity {
     pub strength: Strength,
     /// El registro se acaba de mudar desde esta clave.
     pub migrated_from: Option<DeviceKey>,
+    /// Registro viejo que no se muda porque la serie no se pudo leer.
+    pub unmigrated: Option<DeviceKey>,
     /// El registro tiene este `usbid` y ahora no se puede leer: sin exclusivo
     /// esta vez.
     pub unverified: Option<String>,
@@ -219,6 +227,7 @@ impl Identity {
     pub fn is_notable(&self) -> bool {
         matches!(self.strength, Strength::Model(_))
             || self.migrated_from.is_some()
+            || self.unmigrated.is_some()
             || self.unverified.is_some()
     }
 }
@@ -319,39 +328,63 @@ impl ProfileStore {
         Ok(Some(decode(&value)?))
     }
 
-    /// Muda el registro viejo del dispositivo a su clave: primero el
-    /// `CARD=<id>+<usbid>`, si no el `CARD=<id>`. No pisa un registro que ya
-    /// esté ni toma uno que sea de otro `usbid`. Devuelve de dónde salió.
-    fn migrate(&self, ident: &DeviceIdent) -> Result<Option<DeviceKey>> {
+    /// El registro viejo que le toca a este dispositivo, del más nuevo al más
+    /// viejo: `USB=<usbid>` (si hay serie), `CARD=<id>+<usbid>`, `CARD=<id>`.
+    /// No toma uno que sea de otro `usbid`.
+    fn old_record(&self, ident: &DeviceIdent) -> Result<Option<(DeviceKey, DeviceProfile)>> {
         let Some(usbid) = ident.usbid.as_deref() else {
             return Ok(None);
         };
-        let key = ident.key();
-        if self.read(&key)?.is_some() {
-            return Ok(None);
-        }
+        let weak = DeviceKey::usb(usbid, None);
         let olds = [
-            DeviceKey::legacy_bound(&ident.card_id, usbid),
-            DeviceKey::new(&ident.card_id),
+            (weak != ident.key()).then_some(weak),
+            Some(DeviceKey::legacy_bound(&ident.card_id, usbid)),
+            Some(DeviceKey::new(&ident.card_id)),
         ];
-        for old in olds {
-            let Some(mut profile) = self.read(&old)? else {
+        for old in olds.into_iter().flatten() {
+            let Some(profile) = self.read(&old)? else {
                 continue;
             };
-            if profile.usbid.as_deref().is_some_and(|owner| owner != usbid) {
-                continue;
+            if profile.usbid.as_deref().is_none_or(|owner| owner == usbid) {
+                return Ok(Some((old, profile)));
             }
-            profile.usbid = Some(usbid.to_string());
-            // En un solo lote: o se muda entero o queda como estaba.
-            let mut batch = self.db.batch().durability(Some(PersistMode::SyncAll));
-            batch.insert(&self.profiles, key.as_str().as_bytes(), encode(&profile)?);
-            batch.remove(&self.profiles, old.as_str().as_bytes());
-            batch.commit()?;
-            // Los registros viejos no tienen serie: se adopta la presente.
-            eprintln!("perfil: {} pasa a {}", old.as_str(), key.as_str());
-            return Ok(Some(old));
         }
         Ok(None)
+    }
+
+    /// Muda el registro viejo a la clave del dispositivo, sin pisar uno que ya
+    /// esté. Con la serie ilegible no muda nada. Devuelve de dónde salió.
+    fn migrate(&self, ident: &DeviceIdent) -> Result<Option<DeviceKey>> {
+        let key = ident.key();
+        if ident.serial_unreadable() || self.read(&key)?.is_some() {
+            return Ok(None);
+        }
+        let Some((old, mut profile)) = self.old_record(ident)? else {
+            return Ok(None);
+        };
+        profile.usbid = ident.usbid.clone();
+        // En un solo lote: o se muda entero o queda como estaba.
+        let mut batch = self.db.batch().durability(Some(PersistMode::SyncAll));
+        batch.insert(&self.profiles, key.as_str().as_bytes(), encode(&profile)?);
+        batch.remove(&self.profiles, old.as_str().as_bytes());
+        batch.commit()?;
+        eprintln!("perfil: {} pasa a {}", old.as_str(), key.as_str());
+        Ok(Some(old))
+    }
+
+    /// El perfil sobre el que se va a escribir. Con la serie ilegible solo se
+    /// actualiza un registro que ya esté: uno nuevo en la clave débil taparía
+    /// después a los viejos que todavía no se mudaron.
+    fn for_write(&self, ident: &DeviceIdent) -> Result<DeviceProfile> {
+        match self.get(ident)? {
+            Some(profile) => Ok(profile),
+            None if ident.serial_unreadable() => anyhow::bail!(
+                "no se guarda: la serie de {} no se pudo leer ({:?})",
+                ident.key().as_str(),
+                ident.serial
+            ),
+            None => Ok(DeviceProfile::default()),
+        }
     }
 
     /// Perfil vacío si no existe; nunca falla por ausencia.
@@ -371,14 +404,14 @@ impl ProfileStore {
     }
 
     pub fn set_native_verdict(&self, ident: &DeviceIdent, dsd_rate: u32, v: RateVerdict) -> Result<()> {
-        let mut profile = self.get_or_default(ident)?;
+        let mut profile = self.for_write(ident)?;
         profile.dsd_native.insert(dsd_rate, v);
         profile.updated_at = now_secs();
         self.put(&ident.key(), &profile)
     }
 
     pub fn set_dop_verdict(&self, ident: &DeviceIdent, dsd_rate: u32, v: RateVerdict) -> Result<()> {
-        let mut profile = self.get_or_default(ident)?;
+        let mut profile = self.for_write(ident)?;
         profile.dop.insert(dsd_rate, v);
         profile.updated_at = now_secs();
         self.put(&ident.key(), &profile)
@@ -386,7 +419,11 @@ impl ProfileStore {
 
     /// Persiste en el momento: el opt-in no espera al cierre.
     pub fn set_exclusive(&self, ident: &DeviceIdent, on: bool) -> Result<()> {
-        let mut profile = self.get_or_default(ident)?;
+        // Apagar lo que no existe no es un error: ya está apagado.
+        if !on && ident.serial_unreadable() && self.get(ident)?.is_none() {
+            return Ok(());
+        }
+        let mut profile = self.for_write(ident)?;
         profile.exclusive = on;
         // Sin `usbid` legible, encenderlo desata el registro del que tuviera.
         if on && ident.usbid.is_none() {
@@ -407,8 +444,12 @@ impl ProfileStore {
         let mut identity = Identity {
             strength: ident.strength(),
             migrated_from: self.migrate(ident)?,
+            unmigrated: None,
             unverified: None,
         };
+        if ident.serial_unreadable() {
+            identity.unmigrated = self.old_record(ident)?.map(|(key, _)| key);
+        }
         let Some(mut profile) = self.read(&ident.key())? else {
             return Ok((DeviceProfile::default(), identity));
         };
@@ -823,6 +864,92 @@ mod tests {
         assert!(profile.exclusive);
         assert_eq!(profile.native_verdict(2_822_400), RateVerdict::Degraded);
         assert_eq!(s.list_keys().unwrap(), [ident.key()]);
+    }
+
+    fn unreadable(card_id: &str) -> DeviceIdent {
+        DeviceIdent {
+            serial: Serial::Unreadable("permiso denegado".into()),
+            ..usb(card_id, Q1, "")
+        }
+    }
+
+    #[test]
+    fn an_unreadable_serial_does_not_move_the_old_record() {
+        let dir = TempDir::new("profile-unreadable");
+        let s = store(&dir);
+        let base = DeviceKey::new("Q1");
+        old_record(&s, &base);
+        let (profile, identity) = s.load_for(&unreadable("Q1")).unwrap();
+        assert_eq!(profile, DeviceProfile::default());
+        assert_eq!(identity.migrated_from, None);
+        assert_eq!(identity.unmigrated, Some(base.clone()));
+        assert!(matches!(identity.strength, Strength::Model(Serial::Unreadable(_))));
+        assert_eq!(s.list_keys().unwrap(), [base]);
+    }
+
+    #[test]
+    fn an_unreadable_serial_never_creates_a_record() {
+        let dir = TempDir::new("profile-unreadable-write");
+        let s = store(&dir);
+        let base = DeviceKey::new("Q1");
+        old_record(&s, &base);
+        let blind = unreadable("Q1");
+        assert!(s.set_exclusive(&blind, true).is_err());
+        s.set_exclusive(&blind, false).unwrap();
+        assert!(s.set_native_verdict(&blind, 2_822_400, RateVerdict::Clean).is_err());
+        assert!(s.set_dop_verdict(&blind, 5_644_800, RateVerdict::Clean).is_err());
+        assert_eq!(s.list_keys().unwrap(), [base]);
+        // Cuando la serie vuelve a leerse, lo viejo sigue entero.
+        let ident = usb("Q1", Q1, "FA101293");
+        let profile = s.load_for(&ident).unwrap().0;
+        assert_eq!(profile.notes, "viejo");
+        assert!(profile.exclusive);
+        assert_eq!(profile.native_verdict(2_822_400), RateVerdict::Degraded);
+    }
+
+    #[test]
+    fn an_unreadable_serial_updates_an_existing_weak_record() {
+        let dir = TempDir::new("profile-unreadable-weak");
+        let s = store(&dir);
+        let weak = usb("Q1", Q1, "0000");
+        s.set_exclusive(&weak, true).unwrap();
+        let blind = unreadable("Q1");
+        assert!(s.load_for(&blind).unwrap().0.exclusive);
+        s.set_exclusive(&blind, false).unwrap();
+        assert!(!s.load_for(&weak).unwrap().0.exclusive);
+        assert_eq!(s.list_keys().unwrap(), [weak.key()]);
+    }
+
+    #[test]
+    fn a_weak_record_moves_to_the_serial_key() {
+        let dir = TempDir::new("profile-weak-strong");
+        let s = store(&dir);
+        let weak = usb("Q1", Q1, "0000");
+        s.set_native_verdict(&weak, 2_822_400, RateVerdict::Degraded).unwrap();
+        s.set_exclusive(&weak, true).unwrap();
+        // Un resto más viejo no le gana al débil.
+        let leftover = DeviceKey::new("Q1");
+        old_record(&s, &leftover);
+        let before = s.read(&weak.key()).unwrap().unwrap();
+        let ident = usb("Q1", Q1, "FA101293");
+        let (profile, identity) = s.load_for(&ident).unwrap();
+        assert_eq!(profile, before);
+        assert_eq!(identity.migrated_from, Some(weak.key()));
+        assert_eq!(s.list_keys().unwrap(), [leftover, ident.key()]);
+    }
+
+    #[test]
+    fn a_weak_record_stays_when_the_serial_key_exists() {
+        let dir = TempDir::new("profile-weak-stays");
+        let s = store(&dir);
+        let ident = usb("Q1", Q1, "FA101293");
+        s.set_exclusive(&ident, false).unwrap();
+        let weak = usb("Q1", Q1, "0000");
+        s.set_exclusive(&weak, true).unwrap();
+        let (profile, identity) = s.load_for(&ident).unwrap();
+        assert!(!profile.exclusive);
+        assert_eq!(identity.migrated_from, None);
+        assert!(s.read(&weak.key()).unwrap().unwrap().exclusive);
     }
 
     #[test]

@@ -144,7 +144,9 @@ pub fn caps(descriptors: &Device, profile: &DeviceProfile) -> Option<Caps> {
         // Para cuando haya escalones DSD: un DAC USB sin `usbid` legible no
         // debe permitir nativo. Un dispositivo con descriptores es USB; sin
         // `usbid` su clave es `CARD=<id>`, que no tiene las tasas medidas, y
-        // una `Degraded` se vería como `Untested`. Hoy DSD va solo a Shared.
+        // una `Degraded` se vería como `Untested`. Lo mismo con la serie
+        // ilegible (`Serial::Unreadable`): no ve lo que no se mudó. Hoy DSD va
+        // solo a Shared.
         native_dsd: descriptors.has_native_dsd(),
         // El probe no las conoce: salen de lo que se midió y guardó.
         degraded_dsd_rates: profile
