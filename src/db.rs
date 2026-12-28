@@ -339,6 +339,17 @@ impl TrackDatabase {
         Ok(())
     }
 
+    /// La entrada elegida en el selector, como la codifica `selector::Choice`.
+    pub fn get_output_device(&self) -> Option<String> {
+        let value = self.state.get(b"output_device").ok().flatten()?;
+        String::from_utf8(value.to_vec()).ok()
+    }
+
+    pub fn put_output_device(&self, choice: &str) -> Result<()> {
+        self.state.insert(b"output_device", choice.as_bytes().to_vec())?;
+        Ok(())
+    }
+
     /// Frecuencia de salida elegida en ajustes (Hz). Solo valores de la lista.
     pub fn get_output_rate(&self) -> u32 {
         let rate = self.state.get(b"rate").ok().flatten()

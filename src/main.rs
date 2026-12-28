@@ -24,6 +24,7 @@ mod devices;
 mod ring;
 mod resample;
 mod player;
+mod selector;
 #[cfg(target_os = "linux")]
 mod alsa_sink;
 #[cfg(target_os = "linux")]
@@ -145,7 +146,12 @@ fn main() -> Result<()> {
         }
         None => {
             eprintln!("AURUM: motor nuevo (AURUM_ENGINE=1)");
-            (Output::Engine(Remote::spawn(db_dir.join("profiles.db"), rate)), rate)
+            let remote = Remote::spawn(db_dir.join("profiles.db"), rate);
+            // La elección guardada va antes de que se pueda reproducir.
+            if let Some(choice) = db.get_output_device().and_then(|t| selector::Choice::decode(&t)) {
+                remote.select(choice, false);
+            }
+            (Output::Engine(remote), rate)
         }
     };
     sink.pause();

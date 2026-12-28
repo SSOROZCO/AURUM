@@ -77,6 +77,8 @@ export global NowPlaying {
     in property <string> verdict-headline;
     in property <string> verdict-detail;
     in property <bool> device-held;
+    // Lo que sigue abierto es solo el flujo compartido.
+    in property <bool> stream-only;
 }
 
 export global PlayState {
@@ -110,4 +112,19 @@ export global TrackListState {
     callback filter-changed(string);
     callback track-selected(TrackEntry);
     callback reveal-current();
+}
+
+// Selector de dispositivo (ver src/selector.rs). Solo con el motor nuevo.
+export global DeviceState {
+    in property <bool> visible;
+    in property <[string]> labels;
+    in property <int> current: -1;
+    in property <[string]> notes;
+    in property <bool> toggle;
+    in property <bool> exclusive;
+    in property <bool> reconfirm;
+    in property <string> error;
+    callback opened();
+    callback select(int);
+    callback set-exclusive(bool);
 }

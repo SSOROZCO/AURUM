@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
 import { I18n } from "i18n.slint";
+import { DeviceState } from "globals.slint";
 
 component Link inherits Rectangle {
     in property <string> label;
@@ -233,6 +234,9 @@ export component ConfigPanel inherits Rectangle {
     callback toggle-pure-dark();
     callback set-output-rate(int);
 
+    // Cada vez que se abre, se vuelven a mirar los dispositivos.
+    init => { DeviceState.opened(); }
+
     background: #00000099;
     TouchArea { clicked => { root.close(); } }
 
@@ -360,7 +364,53 @@ export component ConfigPanel inherits Rectangle {
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
-                Text { text: I18n.t.output-heading; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
+                // Sin el motor nuevo se declara en lugar de ofrecer.
+                if !DeviceState.visible: VerticalLayout {
+                    spacing: 14px;
+                    Text { text: I18n.t.device-heading; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
+                    Text { text: I18n.t.engine-needed; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
+                }
+                if DeviceState.visible: VerticalLayout {
+                    spacing: 14px;
+                    Text { text: I18n.t.device-heading; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
+                    for label[index] in DeviceState.labels: HorizontalLayout {
+                        ActionButton {
+                            label: DeviceState.current == index ? "● " + label : label;
+                            clicked => { DeviceState.select(index); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    for note in DeviceState.notes: Text {
+                        text: note;
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    if DeviceState.toggle: HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: I18n.t.exclusive-mode; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; }
+                        ActionButton {
+                            label: DeviceState.exclusive ? I18n.t.on : I18n.t.off;
+                            clicked => { DeviceState.set-exclusive(!DeviceState.exclusive); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if DeviceState.reconfirm: HorizontalLayout {
+                        spacing: 12px;
+                        ActionButton { label: I18n.t.confirm; clicked => { DeviceState.set-exclusive(true); } }
+                        ActionButton { label: I18n.t.keep-off; clicked => { DeviceState.set-exclusive(false); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if DeviceState.error != "": Text {
+                        text: DeviceState.error;
+                        color: Theme.gold-bright;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    Text { text: I18n.t.device-hint; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
+                }
+                Text { text: DeviceState.visible ? I18n.t.dsd-rate-heading : I18n.t.output-heading; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
+                if DeviceState.visible: Text { text: I18n.t.dsd-rate-note; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
                 Text { text: root.output-status; color: Theme.text-secondary; font-size: 13px; }
                 HorizontalLayout {
                     spacing: 8px;

@@ -4,11 +4,12 @@ use crate::db::{PlayerState, TrackDatabase};
 use crate::i18n::{self, Lang};
 use crate::library::LibraryController;
 use crate::mpris::{MprisControls, MprisTrackInfo};
-use crate::player::Output;
+use crate::player::{Held, Output};
+use crate::selector::{self, Devices, Fault};
 use crate::state::{RepeatMode, WaveformResult, POLL_INTERVAL_MS, SAVE_INTERVAL_TICKS};
 use crate::track_list::TrackListController;
 use crate::utils::{format_duration_secs, meta_to_track_entry, tech_labels};
-use crate::{waveform, AppWindow, I18n, LibraryState, NowPlaying, PlayState, TrackListState, TrackEntry};
+use crate::{waveform, AppWindow, DeviceState, I18n, LibraryState, NowPlaying, PlayState, TrackListState, TrackEntry};
 use anyhow::Result;
 use slint::{ComponentHandle, SharedString};
 use souvlaki::{MediaPlayback, MediaPosition};
@@ -97,7 +98,12 @@ pub struct App {
     // Evita abrir dos diálogos de raíz a la vez.
     picking_root: Cell<bool>,
     // Último veredicto puesto en pantalla y si decía "dispositivo tomado".
-    last_panel: RefCell<(panel::View, bool)>,
+    last_panel: RefCell<(panel::View, Held)>,
+    // Lo que muestra el selector: el clic se resuelve contra esta misma lista.
+    shown_devices: RefCell<(selector::View, Devices)>,
+    // La elección no se pudo guardar: se muestra hasta que se guarde o se
+    // vuelva a abrir Configuración.
+    choice_error: RefCell<Option<String>>,
 }
 
 impl App {
@@ -134,6 +140,8 @@ impl App {
             scan_pending: Cell::new(false),
             picking_root: Cell::new(false),
             last_panel: RefCell::default(),
+            shown_devices: RefCell::default(),
+            choice_error: RefCell::default(),
         }))
     }
 
@@ -614,7 +622,7 @@ impl App {
     fn poll_verdict(&self) {
         let window = self.window();
         let lang = Lang::from_u8(window.global::<I18n>().get_lang() as u8);
-        let now = (panel::view(&self.sink.panel(), lang), self.sink.holds_device());
+        let now = (panel::view(&self.sink.panel(), lang), self.sink.held());
         if *self.last_panel.borrow() == now {
             return;
         }
@@ -622,7 +630,8 @@ impl App {
         np.set_verdict_level(now.0.level);
         np.set_verdict_headline(now.0.headline.as_str().into());
         np.set_verdict_detail(now.0.detail.as_str().into());
-        np.set_device_held(now.1);
+        np.set_device_held(now.1 != Held::No);
+        np.set_stream_only(now.1 == Held::Stream);
         *self.last_panel.borrow_mut() = now;
     }
 
@@ -665,6 +674,74 @@ impl App {
         }
     }
 
+    fn register_devices(self: &Rc<Self>) {
+        let window = self.window();
+        let state = window.global::<DeviceState>();
+        // Con rodio no se muestra: no cumpliría nada de lo que promete.
+        state.set_visible(self.sink.engine().is_some());
+        let app = self.clone();
+        state.on_opened(move || {
+            if let Some(engine) = app.sink.engine() {
+                app.choice_error.take();
+                engine.refresh_devices();
+            }
+        });
+        let app = self.clone();
+        state.on_select(move |index| {
+            let Some(engine) = app.sink.engine() else { return };
+            let shown = app.shown_devices.borrow();
+            let index = index as usize;
+            let Some(row) = shown.1.rows.get(index) else { return };
+            let choice = row.choice.clone();
+            let saved = app.db.put_output_device(&choice.encode()).and_then(|()| app.db.persist());
+            *app.choice_error.borrow_mut() = saved.err().map(|e| {
+                eprintln!("AURUM: no se pudo guardar el dispositivo: {e}");
+                e.to_string()
+            });
+            // Solo cambiar de dispositivo suelta el actual.
+            engine.select(choice, shown.1.current != Some(index));
+        });
+        let app = self.clone();
+        state.on_set_exclusive(move |on| {
+            let Some(engine) = app.sink.engine() else { return };
+            let shown = app.shown_devices.borrow();
+            let Some(row) = shown.1.current.and_then(|i| shown.1.rows.get(i)) else { return };
+            // Dejar apagado lo que ya está apagado no corta nada.
+            engine.set_exclusive(row.choice.clone(), on, on != shown.0.exclusive);
+        });
+    }
+
+    fn poll_devices(&self) {
+        let Some(engine) = self.sink.engine() else { return };
+        let window = self.window();
+        let lang = Lang::from_u8(window.global::<I18n>().get_lang() as u8);
+        let mut devices = engine.devices();
+        // El fallo del motor no se tapa: el de guardado entra si no hay otro.
+        if devices.fault.is_none()
+            && let Some(cause) = &*self.choice_error.borrow()
+        {
+            devices.fault = Some(Fault::Save(cause.clone()));
+        }
+        let view = selector::view(&devices, lang);
+        let mut shown = self.shown_devices.borrow_mut();
+        if shown.0 == view && shown.1 == devices {
+            return;
+        }
+        let texts = |list: &[String]| {
+            let list: Vec<SharedString> = list.iter().map(SharedString::from).collect();
+            slint::ModelRc::new(slint::VecModel::from(list))
+        };
+        let state = window.global::<DeviceState>();
+        state.set_labels(texts(&view.labels));
+        state.set_current(view.current.map_or(-1, |i| i as i32));
+        state.set_notes(texts(&view.notes));
+        state.set_toggle(view.toggle);
+        state.set_exclusive(view.exclusive);
+        state.set_reconfirm(view.reconfirm);
+        state.set_error(view.error.as_str().into());
+        *shown = (view, devices);
+    }
+
     /// Load and play a track from a TrackEntry (used by track-selected, next, prev).
     /// When `scroll` is true, the list scrolls to the track.
     fn play_track_entry(self: &Rc<Self>, entry: &TrackEntry, scroll: bool) {
@@ -703,6 +780,7 @@ impl App {
         self.register_next();
         self.register_prev();
         self.register_repeat();
+        self.register_devices();
         self.register_poll_timer();
     }
 
@@ -974,7 +1052,11 @@ impl App {
             else { format!("{:.1} kHz", r as f32 / 1000.0) };
         let allowed = crate::utils::pipewire_allowed_rates();
         match allowed {
-            Some(list) if !list.contains(&chosen) =>
+            // Con el motor nuevo una tasa recién elegida todavía no corre: el
+            // aviso vale solo para la que se aplicó al arrancar.
+            Some(list) if !list.contains(&chosen)
+                && (self.sink.engine().is_none()
+                    || crate::utils::effective_output_rate(chosen) == self.output_rate) =>
                 i18n::output_capped(lang, &fmt(chosen),
                     &fmt(crate::utils::effective_output_rate(chosen))),
             _ => fmt(self.output_rate),
@@ -1178,6 +1260,7 @@ impl App {
                 app.poll_playback_progress();
                 app.poll_auto_advance();
                 app.poll_verdict();
+                app.poll_devices();
                 app.poll_deferred_scroll();
                 app.poll_waveform_resize();
 

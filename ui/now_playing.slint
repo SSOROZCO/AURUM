@@ -168,7 +168,7 @@ export component NowPlayingView inherits Rectangle {
                     max-height: 60px;
                 }
                 if NowPlaying.device-held: Text {
-                    text: I18n.t.device-held;
+                    text: NowPlaying.stream-only ? I18n.t.stream-held : I18n.t.device-held;
                     color: Theme.text-secondary;
                     font-size: 11px;
                     wrap: word-wrap;

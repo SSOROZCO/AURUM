@@ -2,7 +2,7 @@
 
 use crate::i18n;
 use crate::session::Fallback;
-use crate::verdict::{self, Finding, PathVerdict, Severity};
+use crate::verdict::{self, Finding, PathVerdict, Reason, Severity};
 
 /// Nivel que pinta la interfaz; `HIDDEN` no muestra nada.
 pub const HIDDEN: i32 = 0;
@@ -16,6 +16,10 @@ pub const MEASURING: i32 = 4;
 pub struct Report {
     pub verdict: PathVerdict,
     pub fallback: Option<Fallback>,
+    /// Nombre del dispositivo: en pantalla va en lugar del nodo.
+    pub device: Option<String>,
+    /// El opt-in espera confirmación.
+    pub reconfirm: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,11 +73,21 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
         }
         Panel::Report(report) => report,
     };
+    // Primero: el detalle se corta si es largo.
+    let notice = report
+        .reconfirm
+        .then(|| i18n::texts(lang).reconfirm_notice.to_string());
     let lang = verdict_lang(lang);
     let verdict = &report.verdict;
     let mut findings: Vec<&Finding> = verdict.findings().iter().collect();
     findings.sort_by_key(|f| rank(f));
-    let mut lines: Vec<String> = findings.iter().map(|f| f.render_line(lang)).collect();
+    let mut lines: Vec<String> = notice.into_iter().collect();
+    lines.extend(findings.iter().map(|f| match &report.device {
+        Some(name) if f.reason == Reason::SharedServer && f.detail.is_some() => {
+            Finding::with_detail(f.reason, name.clone()).render_line(lang)
+        }
+        _ => f.render_line(lang),
+    }));
     if let Some(fallback) = &report.fallback {
         lines.push(fallback.describe(lang));
     }
@@ -105,8 +119,12 @@ mod tests {
     use crate::resample::ResampleError;
     use crate::verdict::{Facts, Failure, Reason, assess};
 
+    fn report(verdict: PathVerdict) -> Report {
+        Report { verdict, fallback: None, device: None, reconfirm: false }
+    }
+
     fn shown(facts: Facts) -> Panel {
-        Panel::Report(Report { verdict: assess(&facts), fallback: None })
+        Panel::Report(report(assess(&facts)))
     }
 
     #[test]
@@ -145,7 +163,7 @@ mod tests {
             to: 44_100,
             cause: ResampleError::TooLarge { coefficients: 9 },
         };
-        let report = Report { verdict: assess(&facts), fallback: Some(fallback) };
+        let report = Report { fallback: Some(fallback), ..report(assess(&facts)) };
         let text = view(&Panel::Report(report), i18n::Lang::EsRp).detail;
         assert!(text.contains("44101"));
         assert!(text.contains(&format!("Antes: {}", Reason::DeviceBusy.describe_es())));
@@ -153,7 +171,7 @@ mod tests {
 
     #[test]
     fn nothing_is_promised_before_the_engine_answers() {
-        let report = Report { verdict: assess(&Facts::default()), fallback: None };
+        let report = report(assess(&Facts::default()));
         // Armado sin abrir, o parando: nada.
         assert_eq!(choose(true, false, false, Some(&report)), Panel::Hidden);
         assert_eq!(choose(false, true, true, Some(&report)), Panel::Hidden);
@@ -161,5 +179,24 @@ mod tests {
         assert_eq!(choose(false, true, false, Some(&report)), Panel::Measuring);
         assert_eq!(choose(false, false, false, None), Panel::Hidden);
         assert_eq!(view(&Panel::Hidden, i18n::Lang::EnGb), View::default());
+    }
+
+    #[test]
+    fn the_screen_names_the_device_not_the_node() {
+        let facts = Facts {
+            exclusive: false,
+            server_node: Some("alsa_output.usb-largo.analog-stereo".into()),
+            ..Facts::default()
+        };
+        let named = Report { device: Some("Mi DAC".into()), ..report(assess(&facts)) };
+        let text = view(&Panel::Report(named), i18n::Lang::EnGb).detail;
+        assert!(text.contains("Mi DAC") && !text.contains("alsa_output"));
+    }
+
+    #[test]
+    fn a_pending_confirmation_is_said_first() {
+        let pending = Report { reconfirm: true, ..report(assess(&Facts::default())) };
+        let text = view(&Panel::Report(pending), i18n::Lang::EsRp).detail;
+        assert!(text.starts_with("El modo exclusivo queda apagado"));
     }
 }

@@ -14,7 +14,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::panel::{self, Panel, Report};
+use crate::selector::{Choice, Devices};
 use crate::session::State;
+use crate::verdict::Reason;
 
 enum Cmd {
     Load { path: PathBuf, at: f64, volume: f32 },
@@ -23,6 +25,10 @@ enum Cmd {
     Stop,
     Seek(f64),
     Volume(f32),
+    /// Volver a mirar los dispositivos y publicarlos.
+    Devices,
+    Select { choice: Choice, release: bool },
+    Exclusive { choice: Choice, on: bool, release: bool },
     Quit,
 }
 
@@ -46,6 +52,29 @@ fn view(seen: Status, sent: u64, wanted: (State, f64)) -> (State, f64) {
     if seen.seq < sent { wanted } else { (seen.state, seen.position) }
 }
 
+/// El tema que hay que dejar armado al soltar el dispositivo.
+fn rearm(state: State, current: Option<&PathBuf>, at: f64) -> Option<(PathBuf, f64)> {
+    match state {
+        State::Playing | State::Paused => current.map(|path| (path.clone(), at)),
+        _ => None,
+    }
+}
+
+/// Qué sigue tomado en pausa.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Held {
+    #[default]
+    No,
+    /// `hw:` en exclusiva.
+    Device,
+    /// Solo el flujo del servidor.
+    Stream,
+}
+
+fn is_shared(report: &Report) -> bool {
+    report.verdict.reasons().contains(&Reason::SharedServer)
+}
+
 pub struct Remote {
     commands: Sender<(u64, Cmd)>,
     status: Arc<Mutex<Status>>,
@@ -59,6 +88,9 @@ pub struct Remote {
     sent: Cell<u64>,
     wanted: Cell<(State, f64)>,
     volume: Cell<f32>,
+    /// El tema que se mandó a abrir.
+    current: RefCell<Option<PathBuf>>,
+    devices: Arc<Mutex<Devices>>,
 }
 
 impl Remote {
@@ -68,8 +100,11 @@ impl Remote {
         let shared = Arc::clone(&status);
         let published = Arc::new(Mutex::new(Published::default()));
         let screen = Arc::clone(&published);
-        let thread =
-            std::thread::spawn(move || run(orders, shared, screen, profiles, dsd_rate));
+        let devices = Arc::new(Mutex::new(Devices::default()));
+        let listed = Arc::clone(&devices);
+        let thread = std::thread::spawn(move || {
+            run(orders, shared, screen, listed, profiles, dsd_rate)
+        });
         Self {
             commands,
             status,
@@ -81,6 +116,8 @@ impl Remote {
             sent: Cell::new(0),
             wanted: Cell::new((State::Idle, 0.0)),
             volume: Cell::new(1.0),
+            current: RefCell::new(None),
+            devices,
         }
     }
 
@@ -108,6 +145,7 @@ impl Remote {
         let armed = self.armed.borrow_mut().take();
         match armed {
             Some((path, at)) => {
+                *self.current.borrow_mut() = Some(path.clone());
                 let volume = self.volume.get();
                 self.send(Cmd::Load { path, at, volume }, (State::Playing, at));
                 self.fresh.set(self.sent.get());
@@ -128,6 +166,7 @@ impl Remote {
 
     pub fn stop(&self) {
         self.armed.borrow_mut().take();
+        self.current.borrow_mut().take();
         self.send(Cmd::Stop, (State::Idle, 0.0));
         self.fresh.set(self.sent.get());
         self.stopping.set(true);
@@ -140,6 +179,38 @@ impl Remote {
         }
         let state = self.now().0;
         self.send(Cmd::Seek(seconds), (state, seconds));
+    }
+
+    pub fn devices(&self) -> Devices {
+        self.devices.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn refresh_devices(&self) {
+        let now = self.now();
+        self.send(Cmd::Devices, now);
+    }
+
+    /// Con `release` se suelta el dispositivo ya: el tema queda armado en su
+    /// posición y espera `play`.
+    fn switch(&self, command: Cmd, release: bool) {
+        let (state, at) = self.now();
+        if release && self.armed.borrow().is_none() {
+            let armed = rearm(state, self.current.borrow().as_ref(), at);
+            *self.armed.borrow_mut() = armed;
+        }
+        self.send(command, (state, at));
+        if release {
+            self.fresh.set(self.sent.get());
+            self.stopping.set(true);
+        }
+    }
+
+    pub fn select(&self, choice: Choice, release: bool) {
+        self.switch(Cmd::Select { choice, release }, release);
+    }
+
+    pub fn set_exclusive(&self, choice: Choice, on: bool, release: bool) {
+        self.switch(Cmd::Exclusive { choice, on, release }, release);
     }
 
     fn set_volume(&self, volume: f32) {
@@ -267,13 +338,13 @@ impl Output {
         }
     }
 
-    /// En pausa con el dispositivo abierto.
-    pub fn holds_device(&self) -> bool {
-        match self {
-            Self::Rodio(_) => false,
-            Self::Engine(remote) => {
-                remote.now().0 == State::Paused && matches!(remote.panel(), Panel::Report(_))
-            }
+    /// Qué sigue abierto en pausa.
+    pub fn held(&self) -> Held {
+        let Self::Engine(remote) = self else { return Held::No };
+        match (remote.now().0, remote.panel()) {
+            (State::Paused, Panel::Report(report)) if is_shared(&report) => Held::Stream,
+            (State::Paused, Panel::Report(_)) => Held::Device,
+            _ => Held::No,
         }
     }
 
@@ -307,6 +378,7 @@ fn run(
     _: Receiver<(u64, Cmd)>,
     _: Arc<Mutex<Status>>,
     _: Arc<Mutex<Published>>,
+    _: Arc<Mutex<Devices>>,
     _: PathBuf,
     _: u32,
 ) {
@@ -331,8 +403,9 @@ mod linux {
     use crate::hal::{Caps, DevicePath, DspState, Intent, Policy};
     use crate::verdict::Lang;
     use crate::packer::SourceBlock;
-    use crate::profile::ProfileStore;
+    use crate::profile::{DeviceProfile, ProfileStore, Serial, Strength};
     use crate::registry::{Registry, route};
+    use crate::selector::{self, Fault, OptIn, Row};
     use crate::server_sink::ServerSink;
     use crate::session::{CHUNK, Event, Session, Source, Step};
     use crate::verdict::SourceDepth;
@@ -409,23 +482,122 @@ mod linux {
         /// Hubo un comando: el veredicto se pide sin esperar el segundo.
         dirty: bool,
         ended: Option<Instant>,
+        /// Lo elegido en pantalla. `None`: automático.
+        wanted: Option<Choice>,
+        fault: Option<Fault>,
+        /// Hay que publicar la lista.
+        relist: bool,
+        /// Del dispositivo con que se armó el tema.
+        device_name: Option<String>,
+        reconfirm: bool,
     }
 
     impl Worker {
-        fn load(&mut self, path: &Path, at: f64) {
-            if self.registry.cards_changed() || self.session.is_none() {
-                self.registry.refresh();
+        fn rows(&self) -> Vec<Row> {
+            let blank = DeviceProfile::default();
+            self.registry
+                .devices()
+                .iter()
+                .map(|e| Row {
+                    choice: Choice {
+                        card_id: e.output.ident.card_id.clone(),
+                        device: e.output.device,
+                        key: e.output.key().as_str().to_string(),
+                    },
+                    name: e.output.card_name.clone(),
+                    node: e.node.name().is_some(),
+                    capable: e.output.caps(&blank).is_some(),
+                })
+                .collect()
+        }
+
+        /// La entrada en uso, y si falta la elegida.
+        fn current(&self, rows: &[Row]) -> (Option<usize>, bool) {
+            if let Some(wanted) = &self.wanted {
+                let present: Vec<&Choice> = rows.iter().map(|r| &r.choice).collect();
+                let found = selector::find(&present, wanted);
+                return (found, found.is_none());
             }
-            let wanted = std::env::var("AURUM_DEVICE").ok();
-            let entries = self.registry.devices();
-            let cards: Vec<_> = entries
+            let env = std::env::var("AURUM_DEVICE").ok();
+            let cards: Vec<_> = self
+                .registry
+                .devices()
                 .iter()
                 .map(|e| {
                     let ident = &e.output.ident;
                     (ident.card_id.as_str(), ident.usbid.is_some(), e.node.name().is_some())
                 })
                 .collect();
-            let chosen = choose(&cards, wanted.as_deref()).map(|i| &entries[i]);
+            (choose(&cards, env.as_deref()), false)
+        }
+
+        fn list(&self) -> Devices {
+            let rows = self.rows();
+            let (current, missing) = self.current(&rows);
+            // Leer el perfil puede mudar un registro viejo; no abre ningún PCM.
+            let opt_in = current.and_then(|i| {
+                let ident = &self.registry.devices()[i].output.ident;
+                let (profile, identity) = self
+                    .store
+                    .as_ref()?
+                    .load_for(ident)
+                    .map_err(|e| eprintln!("motor: no se pudo leer el perfil: {e}"))
+                    .ok()?;
+                Some(OptIn {
+                    exclusive: profile.exclusive,
+                    reconfirm: identity.reconfirm_exclusive,
+                    weak: matches!(identity.strength, Strength::Model(_)),
+                    unverified: identity.unverified.is_some() || identity.unmigrated.is_some(),
+                })
+            });
+            Devices { rows, current, missing, opt_in, fault: self.fault.clone() }
+        }
+
+        /// Suelta el dispositivo ya.
+        fn release(&mut self) {
+            self.session = None;
+            self.report = None;
+            self.ended = None;
+        }
+
+        fn set_exclusive(&mut self, choice: &Choice, on: bool) {
+            // La tarjeta pudo irse después de publicada la lista.
+            if self.registry.cards_changed() {
+                self.registry.refresh();
+            }
+            let rows = self.rows();
+            let present: Vec<&Choice> = rows.iter().map(|r| &r.choice).collect();
+            let Some(i) = selector::find(&present, choice) else {
+                eprintln!("motor: no se guardó el opt-in: el dispositivo no está");
+                self.fault = Some(Fault::DeviceMissing);
+                return;
+            };
+            let ident = &self.registry.devices()[i].output.ident;
+            let Some(store) = &self.store else {
+                eprintln!("motor: no se guardó el opt-in: no hay perfiles");
+                self.fault = Some(Fault::ProfilesUnavailable);
+                return;
+            };
+            match store.set_exclusive(ident, on) {
+                Ok(()) => self.reconfirm = false,
+                Err(e) => {
+                    eprintln!("motor: no se guardó el opt-in: {e}");
+                    self.fault = Some(match ident.serial {
+                        Serial::Unreadable(_) => Fault::SerialUnreadable,
+                        _ => Fault::Save(e.to_string()),
+                    });
+                }
+            }
+        }
+
+        fn load(&mut self, path: &Path, at: f64) {
+            if self.registry.cards_changed() || self.session.is_none() {
+                self.registry.refresh();
+            }
+            let chosen = self.current(&self.rows()).0.map(|i| &self.registry.devices()[i]);
+            self.device_name = chosen.map(|e| e.output.card_name.clone());
+            self.reconfirm = false;
+            self.relist = true;
 
             let dsp = DspState {
                 volume_db: decibels(self.volume),
@@ -451,6 +623,7 @@ mod linux {
                         match found {
                             Ok((route, profile)) => {
                                 eprintln!("motor: identidad {:?}", route.identity);
+                                self.reconfirm = route.identity.reconfirm_exclusive;
                                 policy = route.policy;
                                 if let Some(known) = entry.output.caps(&profile) {
                                     caps = known;
@@ -460,7 +633,7 @@ mod linux {
                         }
                     }
                 }
-                None => eprintln!("motor: no hay dispositivo elegible (AURUM_DEVICE={wanted:?})"),
+                None => eprintln!("motor: no hay dispositivo elegible (elegido {:?})", self.wanted),
             }
 
             let same = matches!(&self.session, Some((h, n, _)) if *h == hw && *n == node);
@@ -552,8 +725,13 @@ mod linux {
                     if let Some((_, _, session)) = &mut self.session
                         && session.state() != State::Paused
                     {
+                        let held = if self.report.as_ref().is_some_and(is_shared) {
+                            "el flujo sigue abierto"
+                        } else {
+                            "el dispositivo sigue tomado"
+                        };
                         match session.pause() {
-                            Ok(()) => eprintln!("motor: en pausa, el dispositivo sigue tomado"),
+                            Ok(()) => eprintln!("motor: en pausa, {held}"),
                             Err(e) => eprintln!("motor: no se pudo pausar: {e:?}"),
                         }
                     }
@@ -565,6 +743,36 @@ mod linux {
                             Err(e) => eprintln!("motor: no se pudo seguir: {e:?}"),
                         }
                     }
+                }
+                Cmd::Devices => {
+                    self.fault = None;
+                    // Con audio armado no se vuelve a mirar: en exclusiva el
+                    // nodo puede no estar publicado.
+                    let quiet = self
+                        .session
+                        .as_ref()
+                        .is_none_or(|(_, _, s)| s.state() == State::Idle);
+                    if quiet || self.registry.cards_changed() {
+                        self.registry.refresh();
+                    }
+                    self.relist = true;
+                }
+                Cmd::Select { choice, release } => {
+                    if release {
+                        self.release();
+                    }
+                    self.wanted = Some(choice);
+                    self.fault = None;
+                    self.relist = true;
+                }
+                Cmd::Exclusive { choice, on, release } => {
+                    // Primero se suelta.
+                    if release {
+                        self.release();
+                    }
+                    self.fault = None;
+                    self.set_exclusive(&choice, on);
+                    self.relist = true;
                 }
                 Cmd::Stop => {
                     self.ended = None;
@@ -597,7 +805,10 @@ mod linux {
                         }
                     }
                     // La tarjeta pudo irse: la próxima carga vuelve a mirar.
-                    Event::Failed(_) => self.registry.refresh(),
+                    Event::Failed(_) => {
+                        self.registry.refresh();
+                        self.relist = true;
+                    }
                     Event::Stopped => {}
                 }
             }
@@ -616,6 +827,8 @@ mod linux {
                 self.report = Some(Report {
                     verdict,
                     fallback: session.resample_fallback(),
+                    device: self.device_name.clone(),
+                    reconfirm: self.reconfirm,
                 });
             }
         }
@@ -636,6 +849,7 @@ mod linux {
         orders: Receiver<(u64, Cmd)>,
         shared: Arc<Mutex<Status>>,
         screen: Arc<Mutex<Published>>,
+        listed: Arc<Mutex<Devices>>,
         profiles: PathBuf,
         dsd_rate: u32,
     ) {
@@ -652,6 +866,11 @@ mod linux {
             report: None,
             dirty: false,
             ended: None,
+            wanted: None,
+            fault: None,
+            relist: false,
+            device_name: None,
+            reconfirm: false,
         };
         let mut seq = 0;
         let mut wait = Duration::from_millis(50);
@@ -680,6 +899,10 @@ mod linux {
                 last_tick = Instant::now();
             }
             worker.observe(tick);
+            if std::mem::take(&mut worker.relist) {
+                let list = worker.list();
+                *listed.lock().unwrap_or_else(PoisonError::into_inner) = list;
+            }
             let status = worker.status(seq);
             *shared.lock().unwrap_or_else(PoisonError::into_inner) = status;
             let mut published = screen.lock().unwrap_or_else(PoisonError::into_inner);
@@ -689,6 +912,57 @@ mod linux {
             }
         }
         // Al soltar la sesión, el motor libera el dispositivo.
+    }
+
+    #[cfg(test)]
+    mod worker_tests {
+        use super::*;
+        use crate::devices::tests::{proc, sys};
+        use crate::nodes::DumpSource;
+
+        struct NoNodes;
+
+        impl DumpSource for NoNodes {
+            fn dump(&self) -> Result<String, String> {
+                Ok("[]".into())
+            }
+        }
+
+        /// Sin almacén de perfiles.
+        fn worker(tag: &str) -> Worker {
+            Worker {
+                registry: Registry::new(proc(tag), sys(tag), NoNodes),
+                store: None,
+                session: None,
+                dsd_rate: 48_000,
+                rate: 0,
+                volume: 1.0,
+                report: None,
+                dirty: false,
+                ended: None,
+                wanted: None,
+                fault: None,
+                relist: false,
+                device_name: None,
+                reconfirm: false,
+            }
+        }
+
+        #[test]
+        fn a_toggle_on_an_absent_device_says_so() {
+            let mut worker = worker("toggle-absent");
+            let gone = Choice { card_id: "Nada".into(), device: 0, key: "USB=9999:9999".into() };
+            worker.set_exclusive(&gone, true);
+            assert_eq!(worker.fault, Some(Fault::DeviceMissing));
+        }
+
+        #[test]
+        fn a_toggle_without_profiles_says_so() {
+            let mut worker = worker("toggle-no-profiles");
+            let here = worker.rows()[0].choice.clone();
+            worker.set_exclusive(&here, true);
+            assert_eq!(worker.fault, Some(Fault::ProfilesUnavailable));
+        }
     }
 }
 
@@ -717,5 +991,17 @@ mod tests {
         assert_eq!(decibels(1.0), 0.0);
         assert!((decibels(0.5) + 6.0206).abs() < 0.001);
         assert_eq!(decibels(0.0), f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn releasing_the_device_rearms_only_a_live_track() {
+        let track = PathBuf::from("a.flac");
+        for state in [State::Playing, State::Paused] {
+            assert_eq!(rearm(state, Some(&track), 7.0), Some((track.clone(), 7.0)));
+        }
+        for state in [State::Idle, State::Ended, State::Failed] {
+            assert_eq!(rearm(state, Some(&track), 7.0), None);
+        }
+        assert_eq!(rearm(State::Playing, None, 7.0), None);
     }
 }
