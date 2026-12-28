@@ -768,6 +768,10 @@ impl Session {
         self.state
     }
 
+    pub fn holds_exclusive(&self) -> bool {
+        self.engine.holds_exclusive()
+    }
+
     pub fn take_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
     }

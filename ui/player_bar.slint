@@ -4,6 +4,53 @@ import { RepeatButton } from "repeat_button.slint";
 import { NowPlaying, PlayState, TrackListState } from "globals.slint";
 import { I18n } from "i18n.slint";
 
+// Suelta el DAC sin cerrar la app. Como el STOP/EJECT de un equipo: el rótulo
+// va en inglés en los dos idiomas.
+component ReleaseButton inherits Rectangle {
+    callback clicked();
+
+    width: 32px;
+    height: 32px;
+    accessible-role: button;
+    accessible-label: "Eject DAC";
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        border-radius: 16px;
+        background: ta.pressed ? Theme.pressed-fill : (ta.has-hover ? Theme.hover-fill : transparent);
+    }
+    Image {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: 13px;
+        height: 13px;
+        source: @image-url("icons/square.svg");
+        colorize: ta.has-hover ? Theme.text-primary : Theme.text-secondary;
+        image-fit: contain;
+    }
+    if ta.has-hover: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: -30px;
+        width: tip.preferred-width + 20px;
+        height: 24px;
+        border-radius: 6px;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.line-strong;
+        tip := Text {
+            text: "Eject DAC";
+            color: Theme.text-row;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 // Floating pill with transport, seek and volume. Repeat is in repeat_button.slint:
 // original player has no repeat mode, so none is drawn.
 export component PlayerBar inherits Rectangle {
@@ -69,6 +116,13 @@ export component PlayerBar inherits Rectangle {
                 mode: PlayState.repeat-mode;
                 clicked => { PlayState.repeat-cycled(); }
             }
+        }
+
+        // A la izquierda de shuffle, en el hueco libre: no corre a nadie.
+        if NowPlaying.exclusive-held: ReleaseButton {
+            x: transport.x - 44px;
+            y: 10px;
+            clicked => { PlayState.release-device(); }
         }
 
         // Swallow clicks on the transport while nothing is loaded

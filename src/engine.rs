@@ -349,6 +349,14 @@ impl Engine {
     }
 
     /// Volumen en caliente: lo aplica el empaquetador y lo dice el veredicto.
+    /// La ruta activa es `hw:`. No depende del veredicto: con volumen bajo o
+    /// en pausa el dispositivo sigue tomado.
+    pub fn holds_exclusive(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|a| matches!(a.attempt.target, Target::Exclusive(_)))
+    }
+
     pub fn set_volume(&mut self, db: f64) {
         if let Some(active) = &mut self.active {
             active.packer.set_volume(db);
@@ -612,6 +620,21 @@ mod tests {
 
     fn rung(r: &Rig) -> Option<RungId> {
         r.engine.attempt().map(|a| a.rung)
+    }
+
+    #[test]
+    fn holding_the_device_is_about_the_route_not_the_verdict() {
+        let mut r = rig(Script::new(), Script::new());
+        assert!(!r.engine.holds_exclusive());
+        play(&mut r, 24);
+        r.engine.set_volume(-6.0);
+        r.engine.pause().unwrap();
+        assert!(!r.engine.verdict().is_bit_perfect());
+        assert!(r.engine.holds_exclusive());
+        r.engine.stop();
+        assert!(!r.engine.holds_exclusive());
+        r.engine.play(&intent(24), &FakeCaps::q1(true), &Policy::default());
+        assert!(!r.engine.holds_exclusive());
     }
 
     #[test]

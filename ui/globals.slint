@@ -79,6 +79,8 @@ export global NowPlaying {
     in property <bool> device-held;
     // Lo que sigue abierto es solo el flujo compartido.
     in property <bool> stream-only;
+    // `hw:` tomado: muestra el botón que lo suelta.
+    in property <bool> exclusive-held;
 }
 
 export global PlayState {
@@ -87,6 +89,7 @@ export global PlayState {
     // Muting keeps `volume` at its level so unmuting restores it.
     in-out property <bool> muted: false;
     callback play-pause();
+    callback release-device();
     callback seek(float);
     callback volume-changed(float);
     callback next();

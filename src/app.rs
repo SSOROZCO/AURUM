@@ -98,7 +98,7 @@ pub struct App {
     // Evita abrir dos diálogos de raíz a la vez.
     picking_root: Cell<bool>,
     // Último veredicto puesto en pantalla y si decía "dispositivo tomado".
-    last_panel: RefCell<(panel::View, Held)>,
+    last_panel: RefCell<(panel::View, Held, bool)>,
     // Lo que muestra el selector: el clic se resuelve contra esta misma lista.
     shown_devices: RefCell<(selector::View, Devices)>,
     // La elección no se pudo guardar: se muestra hasta que se guarde o se
@@ -617,7 +617,11 @@ impl App {
     fn poll_verdict(&self) {
         let window = self.window();
         let lang = Lang::from_u8(window.global::<I18n>().get_lang() as u8);
-        let now = (panel::view(&self.sink.panel(), lang), self.sink.held());
+        let now = (
+            panel::view(&self.sink.panel(), lang),
+            self.sink.held(),
+            self.sink.holds_exclusive(),
+        );
         if *self.last_panel.borrow() == now {
             return;
         }
@@ -627,6 +631,7 @@ impl App {
         np.set_verdict_detail(now.0.detail.as_str().into());
         np.set_device_held(now.1 != Held::No);
         np.set_stream_only(now.1 == Held::Stream);
+        np.set_exclusive_held(now.2);
         *self.last_panel.borrow_mut() = now;
     }
 
@@ -770,6 +775,7 @@ impl App {
         self.register_background();
         self.register_track_selected();
         self.register_play_pause();
+        self.register_release_device();
         self.register_volume_changed();
         self.register_seek();
         self.register_next();
@@ -1151,6 +1157,13 @@ impl App {
                     app.sink.pause();
                 }
             });
+    }
+
+    fn register_release_device(self: &Rc<Self>) {
+        let app = self.clone();
+        self.window()
+            .global::<PlayState>()
+            .on_release_device(move || app.sink.release_device());
     }
 
     fn register_volume_changed(self: &Rc<Self>) {

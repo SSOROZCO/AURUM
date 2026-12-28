@@ -10,6 +10,8 @@ pub const GREEN: i32 = 1;
 pub const AMBER: i32 = 2;
 pub const RED: i32 = 3;
 pub const MEASURING: i32 = 4;
+/// El usuario soltó el dispositivo y el tema espera.
+pub const RELEASED: i32 = 5;
 
 /// Lo que publica el hilo de audio.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +29,7 @@ pub enum Panel {
     Hidden,
     /// Pedido y todavía sin evidencia.
     Measuring,
+    Released,
     Report(Report),
 }
 
@@ -70,6 +73,13 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
         Panel::Hidden => return View { level: HIDDEN, ..View::default() },
         Panel::Measuring => {
             return View { level: MEASURING, ..View::default() };
+        }
+        Panel::Released => {
+            return View {
+                level: RELEASED,
+                headline: i18n::texts(lang).released_kept.to_string(),
+                detail: String::new(),
+            };
         }
         Panel::Report(report) => report,
     };
@@ -179,6 +189,14 @@ mod tests {
         assert_eq!(choose(false, true, false, Some(&report)), Panel::Measuring);
         assert_eq!(choose(false, false, false, None), Panel::Hidden);
         assert_eq!(view(&Panel::Hidden, i18n::Lang::EnGb), View::default());
+    }
+
+    #[test]
+    fn a_released_device_is_said_in_both_languages() {
+        let en = view(&Panel::Released, i18n::Lang::EnGb);
+        assert_eq!((en.level, en.headline.as_str()), (RELEASED, "Device released, position kept"));
+        let es = view(&Panel::Released, i18n::Lang::EsRp);
+        assert_eq!(es.headline, "Dispositivo liberado, posición guardada");
     }
 
     #[test]

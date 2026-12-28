@@ -25,6 +25,8 @@ enum Cmd {
     Stop,
     Seek(f64),
     Volume(f32),
+    /// Soltar el dispositivo a pedido.
+    Release,
     /// Volver a mirar los dispositivos y publicarlos.
     Devices,
     Select { choice: Choice, release: bool },
@@ -38,6 +40,8 @@ struct Status {
     seq: u64,
     state: State,
     position: f64,
+    /// `hw:` tomado.
+    exclusive: bool,
 }
 
 /// El veredicto publicado y hasta qué comando contempla.
@@ -91,6 +95,8 @@ pub struct Remote {
     /// El tema que se mandó a abrir.
     current: RefCell<Option<PathBuf>>,
     devices: Arc<Mutex<Devices>>,
+    /// Se soltó a pedido y el tema sigue armado.
+    released: Cell<bool>,
 }
 
 impl Remote {
@@ -118,6 +124,7 @@ impl Remote {
             volume: Cell::new(1.0),
             current: RefCell::new(None),
             devices,
+            released: Cell::new(false),
         }
     }
 
@@ -138,10 +145,12 @@ impl Remote {
     }
 
     pub fn load(&self, path: &Path) {
+        self.released.set(false);
         *self.armed.borrow_mut() = Some((path.to_path_buf(), 0.0));
     }
 
     fn play(&self) {
+        self.released.set(false);
         let armed = self.armed.borrow_mut().take();
         match armed {
             Some((path, at)) => {
@@ -165,6 +174,7 @@ impl Remote {
     }
 
     pub fn stop(&self) {
+        self.released.set(false);
         self.armed.borrow_mut().take();
         self.current.borrow_mut().take();
         self.send(Cmd::Stop, (State::Idle, 0.0));
@@ -179,6 +189,18 @@ impl Remote {
         }
         let state = self.now().0;
         self.send(Cmd::Seek(seconds), (state, seconds));
+    }
+
+    /// Suelta `hw:` ya. El tema queda en pausa donde estaba hasta `play`.
+    pub fn release_device(&self) {
+        self.switch(Cmd::Release, true);
+        self.released.set(self.armed.borrow().is_some());
+    }
+
+    /// Falso apenas se pide soltar, sin esperar al hilo.
+    pub fn holds_exclusive(&self) -> bool {
+        !self.stopping.get()
+            && self.status.lock().unwrap_or_else(PoisonError::into_inner).exclusive
     }
 
     pub fn devices(&self) -> Devices {
@@ -220,6 +242,9 @@ impl Remote {
     }
 
     fn panel(&self) -> Panel {
+        if self.released.get() {
+            return Panel::Released;
+        }
         let published = self.published.lock().unwrap_or_else(PoisonError::into_inner);
         panel::choose(
             self.armed.borrow().is_some(),
@@ -345,6 +370,16 @@ impl Output {
             (State::Paused, Panel::Report(report)) if is_shared(&report) => Held::Stream,
             (State::Paused, Panel::Report(_)) => Held::Device,
             _ => Held::No,
+        }
+    }
+
+    pub fn holds_exclusive(&self) -> bool {
+        self.engine().is_some_and(Remote::holds_exclusive)
+    }
+
+    pub fn release_device(&self) {
+        if let Self::Engine(remote) = self {
+            remote.release_device();
         }
     }
 
@@ -763,6 +798,11 @@ mod linux {
                         }
                     }
                 }
+                Cmd::Release => {
+                    self.release();
+                    self.relist = true;
+                    eprintln!("motor: dispositivo liberado a pedido");
+                }
                 Cmd::Devices => {
                     self.fault = None;
                     // Con audio armado no se vuelve a mirar: en exclusiva el
@@ -862,6 +902,7 @@ mod linux {
                     seq,
                     state: session.state(),
                     position: session.position() as f64 / f64::from(self.rate.max(1)),
+                    exclusive: session.holds_exclusive(),
                 },
                 None => Status { seq, ..Status::default() },
             }
@@ -997,7 +1038,7 @@ mod tests {
 
     #[test]
     fn the_request_holds_until_the_thread_answers() {
-        let old = Status { seq: 1, state: State::Ended, position: 9.0 };
+        let old = Status { seq: 1, state: State::Ended, position: 9.0, exclusive: false };
         assert!(view(old, 2, (State::Playing, 0.0)) == (State::Playing, 0.0));
         assert!(view(old, 1, (State::Playing, 0.0)) == (State::Ended, 9.0));
     }
@@ -1040,5 +1081,55 @@ mod tests {
             assert_eq!(rearm(state, Some(&track), 7.0), None);
         }
         assert_eq!(rearm(State::Playing, None, 7.0), None);
+    }
+
+    /// Sin hilo: el test hace de motor.
+    fn remote(playing: &str, at: f64) -> (Remote, Receiver<(u64, Cmd)>) {
+        let (commands, orders) = channel();
+        let status = Status { seq: 0, state: State::Playing, position: at, exclusive: true };
+        let remote = Remote {
+            commands,
+            status: Arc::new(Mutex::new(status)),
+            thread: RefCell::new(None),
+            published: Arc::default(),
+            fresh: Cell::new(0),
+            stopping: Cell::new(false),
+            armed: RefCell::new(None),
+            sent: Cell::new(0),
+            wanted: Cell::new((State::Idle, 0.0)),
+            volume: Cell::new(1.0),
+            current: RefCell::new(Some(PathBuf::from(playing))),
+            devices: Arc::default(),
+            released: Cell::new(false),
+        };
+        (remote, orders)
+    }
+
+    #[test]
+    fn release_keeps_the_position_and_play_reopens_there() {
+        let (remote, orders) = remote("a.flac", 42.0);
+        assert!(remote.holds_exclusive());
+        remote.release_device();
+        assert!(matches!(orders.try_recv(), Ok((1, Cmd::Release))));
+        assert!(!remote.holds_exclusive());
+        assert!(remote.now() == (State::Paused, 42.0));
+        assert_eq!(remote.panel(), Panel::Released);
+        remote.play();
+        assert!(matches!(orders.try_recv(), Ok((2, Cmd::Load { at, .. })) if at == 42.0));
+        assert_ne!(remote.panel(), Panel::Released);
+    }
+
+    #[test]
+    fn stop_or_another_track_drop_the_released_notice() {
+        for forget in [true, false] {
+            let (remote, _orders) = remote("a.flac", 42.0);
+            remote.release_device();
+            if forget {
+                remote.stop();
+            } else {
+                remote.load(Path::new("b.flac"));
+            }
+            assert_ne!(remote.panel(), Panel::Released);
+        }
     }
 }
