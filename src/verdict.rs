@@ -666,7 +666,7 @@ pub fn assess(facts: &Facts) -> PathVerdict {
         if facts.eq_bands > 0 {
             push(Finding::with_detail(
                 Reason::DspActive,
-                format!("{} bandas", facts.eq_bands),
+                format!("{} EQ", facts.eq_bands),
             ));
         } else {
             push(Finding::new(Reason::DspActive));
@@ -705,7 +705,8 @@ pub fn assess(facts: &Facts) -> PathVerdict {
             } else if bits > source && !scaled {
                 push(Finding::with_detail(
                     Reason::BitDepthPadded,
-                    format!("{source} → {} bits, ceros exactos", fmt.as_str()),
+                    // Sin palabras: el idioma lo pone la razón.
+                    format!("{source} bits → {}", fmt.as_str()),
                 ));
             } else if bits == source && facts.source_depth.is_float() && !facts.lossy_codec {
                 push(Finding::new(Reason::InexactConversion));
@@ -749,6 +750,16 @@ mod tests {
         let v = assess(&Facts::default());
         assert!(v.is_bit_perfect());
         assert!(v.reasons().is_empty());
+    }
+
+    #[test]
+    fn padding_line_stays_in_one_language() {
+        let mut f = Facts::default();
+        f.source_depth = SourceDepth::Integer(16);
+        f.written_format = Some(SampleFormat::S32Le);
+        let v = assess(&f);
+        assert_eq!(v.lines_es(), ["relleno de ceros hasta la palabra del dispositivo: 16 bits → S32_LE"]);
+        assert_eq!(v.lines_en(), ["zero-padded to the device word: 16 bits → S32_LE"]);
     }
 
     #[test]

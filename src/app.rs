@@ -195,14 +195,10 @@ impl App {
         }
         self.sink.stop();
         self.sink.clear();
-        // Flag: DSD solo activo durante un tema DSF/DFF
-        let mut dsd_active = false;
-
         let path_str = entry.path.as_str();
         // AURUM DSD streaming como VLC: no convierte todo antes, decodifica mientras suena.
         let lower = path_str.to_lowercase();
         if lower.ends_with(".dsf") || lower.ends_with(".dff") {
-            dsd_active = true;
             match crate::dsd::DsdStream::open(std::path::Path::new(path_str), self.output_rate) {
                 Ok(stream) => {
                     // AURUM: DSD ya sale a 48kHz desde dsd.rs, el mixer nunca ve 176.4kHz
@@ -249,11 +245,10 @@ impl App {
             np.set_sample_rate_text(SharedString::from(rate));
             np.set_channels_text(SharedString::from(channels));
             np.set_year_text(self.year_text(path_str));
-            // DSD termina acá. Al próximo tema (FLAC/MP3), dsd_active vuelve a false y se usa camino original.
+            // DSD termina acá; FLAC/MP3 siguen por el camino original.
             return true;
         }
         // Camino original slix: FLAC/MP3/M4A - DSD APAGADO, sin FIR, sin 176.4kHz
-        let _ = dsd_active; // DSD apagado en este camino
         match std::fs::File::open(path_str) {
             Ok(file) => match rodio::Decoder::try_from(file) {
                 Ok(source) => {

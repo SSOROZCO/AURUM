@@ -16,7 +16,7 @@ use std::time::Duration;
 use crate::panel::{self, Panel, Report};
 use crate::selector::{Choice, Devices};
 use crate::session::State;
-use crate::verdict::Reason;
+use crate::verdict::{Finding, PathVerdict, Reason, Severity};
 
 enum Cmd {
     Load { path: PathBuf, at: f64, volume: f32 },
@@ -361,6 +361,22 @@ fn decibels(volume: f32) -> f64 {
     if volume <= 0.0 { f64::NEG_INFINITY } else { 20.0 * f64::from(volume).log10() }
 }
 
+type LogKey = (Severity, Vec<(Reason, Option<String>)>, Vec<(Reason, Option<String>)>);
+
+/// Lo que distingue un veredicto de otro para el log. Las cifras del volumen y
+/// de lo saturado cambian con cada paso y no cuentan.
+fn log_key(verdict: &PathVerdict) -> LogKey {
+    fn strip(list: &[Finding]) -> Vec<(Reason, Option<String>)> {
+        list.iter()
+            .map(|f| {
+                let figure = matches!(f.reason, Reason::SoftwareVolume | Reason::VolumeClipped);
+                (f.reason, (!figure).then(|| f.detail.clone()).flatten())
+            })
+            .collect()
+    }
+    (verdict.severity(), strip(verdict.findings()), strip(verdict.history()))
+}
+
 /// `(id de tarjeta, es USB, tiene nodo)`. Sin pedido: el primer USB con nodo,
 /// y si no, el primero con nodo.
 fn choose(cards: &[(&str, bool, bool)], wanted: Option<&str>) -> Option<usize> {
@@ -479,6 +495,8 @@ mod linux {
         volume: f32,
         /// Lo que va a la pantalla.
         report: Option<Report>,
+        /// El último veredicto escrito en el log.
+        logged: Option<LogKey>,
         /// Hubo un comando: el veredicto se pide sin esperar el segundo.
         dirty: bool,
         ended: Option<Instant>,
@@ -788,6 +806,7 @@ mod linux {
         fn observe(&mut self, tick: bool) {
             let Some((_, _, session)) = &mut self.session else {
                 self.report = None;
+                self.logged = None;
                 return;
             };
             let mut dirty = std::mem::take(&mut self.dirty);
@@ -819,10 +838,13 @@ mod linux {
             }
             if session.state() == State::Idle {
                 self.report = None;
+                self.logged = None;
             } else if tick || dirty {
                 let verdict = session.verdict();
-                if self.report.as_ref().map(|r| &r.verdict) != Some(&verdict) {
+                let key = log_key(&verdict);
+                if self.logged.as_ref() != Some(&key) {
                     eprintln!("motor: veredicto\n{}", verdict.render(Lang::Es));
+                    self.logged = Some(key);
                 }
                 self.report = Some(Report {
                     verdict,
@@ -864,6 +886,7 @@ mod linux {
             rate: 1,
             volume: 1.0,
             report: None,
+            logged: None,
             dirty: false,
             ended: None,
             wanted: None,
@@ -938,6 +961,7 @@ mod linux {
                 rate: 0,
                 volume: 1.0,
                 report: None,
+                logged: None,
                 dirty: false,
                 ended: None,
                 wanted: None,
@@ -984,6 +1008,18 @@ mod tests {
         assert_eq!(choose(&cards[..2], None), Some(0));
         assert_eq!(choose(&cards, Some("Mudo")), Some(1));
         assert_eq!(choose(&cards, Some("otra")), None);
+    }
+
+    #[test]
+    fn a_volume_step_is_not_a_new_verdict() {
+        use crate::verdict::{Facts, assess};
+        let at = |db: f64| {
+            let mut facts = Facts::default();
+            facts.software_volume_db = db;
+            log_key(&assess(&facts))
+        };
+        assert!(at(-6.0) == at(-7.0));
+        assert!(at(-6.0) != at(0.0));
     }
 
     #[test]

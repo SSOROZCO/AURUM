@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
 import { I18n } from "i18n.slint";
-import { DeviceState } from "globals.slint";
+import { DeviceState, PlayState } from "globals.slint";
 
 component Link inherits Rectangle {
     in property <string> label;
@@ -394,6 +394,14 @@ export component ConfigPanel inherits Rectangle {
                             clicked => { DeviceState.set-exclusive(!DeviceState.exclusive); }
                         }
                         Rectangle { horizontal-stretch: 1; }
+                    }
+                    // 0.9988 es la tolerancia de 0,01 dB del motor. Solo avisa.
+                    if DeviceState.toggle && DeviceState.exclusive
+                        && (PlayState.muted || PlayState.volume < 0.9988): Text {
+                        text: I18n.t.exclusive-volume;
+                        color: Theme.gold-bright;
+                        font-size: 12px;
+                        wrap: word-wrap;
                     }
                     if DeviceState.reconfirm: HorizontalLayout {
                         spacing: 12px;
