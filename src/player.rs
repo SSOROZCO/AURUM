@@ -523,6 +523,7 @@ mod linux {
                         key: e.output.key().as_str().to_string(),
                     },
                     name: e.output.card_name.clone(),
+                    pcm_name: e.output.pcm_name.clone(),
                     node: e.node.name().is_some(),
                     capable: e.output.caps(&blank).is_some(),
                 })

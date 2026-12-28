@@ -22,6 +22,9 @@ pub struct OutputDevice {
     pub card: u32,
     pub device: u32,
     pub card_name: String,
+    /// Cómo llama ALSA a este PCM. Solo es un rótulo: cambia solo (el nombre
+    /// de un monitor HDMI) y no entra en la identidad.
+    pub pcm_name: Option<String>,
     pub path: DevicePath,
     /// `None`: la tarjeta no publica descriptores (no es USB). Capacidad
     /// desconocida.
@@ -59,6 +62,24 @@ fn read_serial(sys_root: &Path, card: u32) -> Serial {
     }
 }
 
+fn info_field<'a>(info: &'a str, key: &str) -> Option<&'a str> {
+    info.lines()
+        .find_map(|line| line.strip_prefix(key))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// `id` y `name` de `cardN/pcmMp/info`, los mismos que muestra `aplay -l`.
+/// Leerlo no abre el PCM. `None` si no se puede leer.
+fn read_pcm_name(card: &Path, device: u32) -> Option<String> {
+    let info = std::fs::read_to_string(card.join(format!("pcm{device}p/info"))).ok()?;
+    match (info_field(&info, "id: "), info_field(&info, "name: ")) {
+        (Some(id), Some(name)) if id != name => Some(format!("{id} · {name}")),
+        (Some(one), _) | (None, Some(one)) => Some(one.to_string()),
+        (None, None) => None,
+    }
+}
+
 pub fn enumerate(root: &Path, sys_root: &Path) -> Vec<OutputDevice> {
     let mut out = Vec::new();
     for card in scan(root) {
@@ -72,7 +93,7 @@ pub fn enumerate(root: &Path, sys_root: &Path) -> Vec<OutputDevice> {
             },
             usbid,
         };
-        let mut numbers: Vec<u32> = std::fs::read_dir(dir)
+        let mut numbers: Vec<u32> = std::fs::read_dir(&dir)
             .into_iter()
             .flatten()
             .flatten()
@@ -95,6 +116,7 @@ pub fn enumerate(root: &Path, sys_root: &Path) -> Vec<OutputDevice> {
                 card: card.index,
                 device,
                 card_name: card.name.clone(),
+                pcm_name: read_pcm_name(&dir, device),
                 path: DevicePath(card.hw_name(device)),
                 descriptors: card.devices.iter().find(|d| d.device == device).cloned(),
             });
@@ -287,6 +309,46 @@ Capture:
         let keys: Vec<String> = found.iter().map(|d| d.key().as_str().to_string()).collect();
         assert_eq!(keys, ["CARD=PCH", "USB=2972:0035:FA101293", "CARD=Beta"]);
         assert_eq!(found[1].path.0, "hw:CARD=Alpha,DEV=0");
+    }
+
+    /// Lo que publica el kernel, recortado.
+    fn info(id: &str, name: &str) -> String {
+        format!("card: 0\ndevice: 0\nstream: PLAYBACK\nid: {id}\nname: {name}\nsubname: subdevice #0\n")
+    }
+
+    #[test]
+    fn the_alsa_pcm_name_is_read_from_proc() {
+        let root = proc("pcmname");
+        fs::write(root.join("card0/pcm0p/info"), info("CS4206 Analog", "CS4206 Analog")).unwrap();
+        fs::create_dir_all(root.join("card0/pcm3p")).unwrap();
+        fs::write(root.join("card0/pcm3p/info"), info("HDMI 0", "Smart M50D")).unwrap();
+        // Ilegible como texto: no se inventa nada.
+        fs::write(root.join("card1/pcm0p/info"), [0xff, 0xfe]).unwrap();
+        let names: Vec<Option<String>> = enumerate(&root, &sys("pcmname"))
+            .into_iter()
+            .map(|d| d.pcm_name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                Some("CS4206 Analog".to_string()),
+                Some("HDMI 0 · Smart M50D".to_string()),
+                None,
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_monitor_name_keeps_the_identity() {
+        let root = proc("monitor");
+        fs::write(root.join("card0/pcm0p/info"), info("HDMI 0", "Smart M50D")).unwrap();
+        let on = enumerate(&root, &sys("monitor")).remove(0);
+        fs::write(root.join("card0/pcm0p/info"), info("HDMI 0", "HDMI 0")).unwrap();
+        let off = enumerate(&root, &sys("monitor")).remove(0);
+        assert_eq!(off.pcm_name.as_deref(), Some("HDMI 0"));
+        assert_ne!(on.pcm_name, off.pcm_name);
+        assert_eq!((&on.ident, on.device, &on.path), (&off.ident, off.device, &off.path));
     }
 
     #[test]

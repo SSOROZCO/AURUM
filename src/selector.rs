@@ -49,6 +49,8 @@ pub fn find(present: &[&Choice], wanted: &Choice) -> Option<usize> {
 pub struct Row {
     pub choice: Choice,
     pub name: String,
+    /// Rótulo de ALSA. No está en `choice`: puede cambiar sin cambiar la fila.
+    pub pcm_name: Option<String>,
     pub node: bool,
     /// La tarjeta publica descriptores: sin ellos no hay exclusivo.
     pub capable: bool,
@@ -96,7 +98,7 @@ pub struct View {
     pub error: String,
 }
 
-/// El nombre, y lo justo para distinguir dos filas iguales.
+/// El nombre, lo justo para distinguir dos filas iguales y el nombre ALSA.
 fn labels(rows: &[Row]) -> Vec<String> {
     rows.iter()
         .map(|row| {
@@ -111,6 +113,9 @@ fn labels(rows: &[Row]) -> Vec<String> {
             }
             if same_pcm > 1 {
                 label.push_str(&format!(" ({})", row.choice.card_id));
+            }
+            if let Some(pcm) = &row.pcm_name {
+                label.push_str(&format!(" · {pcm}"));
             }
             label
         })
@@ -188,6 +193,7 @@ mod tests {
             rows: vec![Row {
                 choice: choice("A", "USB=1111:0001"),
                 name: "DAC".into(),
+                pcm_name: None,
                 node: true,
                 capable,
             }],
@@ -202,6 +208,21 @@ mod tests {
         let c = choice("Q1_1", "USB=2972:0035:AB:CD");
         assert_eq!(Choice::decode(&c.encode()), Some(c));
         assert_eq!(Choice::decode("basura"), None);
+    }
+
+    #[test]
+    fn the_pcm_name_is_only_added_to_the_label() {
+        let mut devices = one(true, OptIn::default());
+        let mut hdmi = devices.rows[0].clone();
+        hdmi.choice.device = 3;
+        hdmi.pcm_name = Some("HDMI 0 · Smart M50D".into());
+        devices.rows.push(hdmi);
+        let shown = view(&devices, Lang::EnGb);
+        // Sin nombre, la fila queda como antes.
+        assert_eq!(shown.labels, ["DAC · PCM 0", "DAC · PCM 3 · HDMI 0 · Smart M50D"]);
+        let saved = devices.rows[1].choice.clone();
+        devices.rows[1].pcm_name = None;
+        assert_eq!(find(&[&devices.rows[0].choice, &devices.rows[1].choice], &saved), Some(1));
     }
 
     #[test]
