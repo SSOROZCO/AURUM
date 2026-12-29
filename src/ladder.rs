@@ -3,10 +3,12 @@
 //! ningún dispositivo. Un escalón que `Caps` no permite no se genera.
 //!
 //! Orden firmado: Exact, Resampled, Truncated, Shared.
+//! En DSD: Native, Dop, y Shared con el PCM de CRIBA.
 #![allow(dead_code)]
 
 use crate::hal::{Attempt, Caps, DevicePath, Intent, Policy, Resampler, RungId, Target};
 use crate::probe::{SampleFormat, pick_pcm_format};
+use crate::verdict::{UNITY_TOLERANCE_DB, carrier_for_dop, carrier_for_native};
 
 /// El mayor múltiplo que se busca: 32 x 48.000 = 1.536.000.
 const MAX_MULTIPLE: u32 = 32;
@@ -81,6 +83,15 @@ fn file_format(bits: u32) -> SampleFormat {
     }
 }
 
+/// Nativo y DoP no pueden tocar un bit: con volumen o DSP no se ofrecen.
+fn untouched(policy: &Policy) -> bool {
+    let dsp = &policy.dsp;
+    dsp.volume_db.abs() <= UNITY_TOLERANCE_DB
+        && !dsp.replay_gain
+        && !dsp.crossfade
+        && dsp.eq_bands == 0
+}
+
 pub fn ladder(intent: &Intent, caps: &Caps, policy: &Policy, device: &DevicePath) -> Vec<Attempt> {
     let bits = intent.depth.bits();
     let exclusive = |rung, rate, format, resampler| Attempt {
@@ -93,11 +104,30 @@ pub fn ladder(intent: &Intent, caps: &Caps, policy: &Policy, device: &DevicePath
         dsp: policy.dsp.clone(),
     };
 
-    // DSD: por ahora solo el servidor, convertido a PCM de 32 bits. Sus
-    // escalones propios llegan después. Nunca una escalera vacía.
+    // DSD: con opt-in, nativo y después DoP. Siempre queda el servidor con el
+    // PCM de CRIBA en 32 bits: nunca una escalera vacía.
     let dsd = intent.dsd_rate.is_some();
 
     let mut out = Vec::new();
+    if let Some(dsd_rate) = intent.dsd_rate
+        && policy.exclusive
+        && untouched(policy)
+        && intent.channels > 0
+        && intent.channels <= caps.max_channels
+    {
+        if let Some(rate) = carrier_for_native(dsd_rate, 32)
+            && caps.native_rates.contains(&rate)
+            && !caps.degraded_dsd_rates.contains(&dsd_rate)
+        {
+            out.push(exclusive(RungId::Native, rate, SampleFormat::DsdU32Be, None));
+        }
+        if let Some(rate) = carrier_for_dop(dsd_rate)
+            && caps.dop.as_ref().is_some_and(|bad| !bad.contains(&dsd_rate))
+            && caps.supports(SampleFormat::S32Le, rate)
+        {
+            out.push(exclusive(RungId::Dop, rate, SampleFormat::S32Le, None));
+        }
+    }
     if policy.exclusive && !dsd && intent.channels > 0 && intent.channels <= caps.max_channels {
         // El formato se elige entre los que llegan a la tasa de cada escalón.
         let at_file = caps.formats_at(intent.file_rate);
@@ -318,6 +348,61 @@ mod tests {
             .map(|s| s.0)
             .collect();
         assert_eq!(rungs, [Exact, Truncated, Shared]);
+    }
+
+    fn dsd(dsd_rate: u32) -> Intent {
+        let mut i = intent(88_200, 32);
+        i.dsd_rate = Some(dsd_rate);
+        i
+    }
+
+    /// Lo medido en el Q1 Mark II.
+    fn dsd_caps() -> Caps {
+        Caps {
+            native_dsd: true,
+            native_rates: vec![88_200, 176_400, 352_800],
+            dop: Some(Vec::new()),
+            degraded_dsd_rates: Vec::new(),
+            ..FakeCaps::q1(true)
+        }
+    }
+
+    #[test]
+    fn dsd_tries_native_then_dop_then_criba() {
+        assert_eq!(
+            steps(&dsd(2_822_400), &dsd_caps()),
+            [(Native, 88_200, DsdU32Be), (Dop, 176_400, S32Le), (Shared, 88_200, S32Le)]
+        );
+        // DSD256 pediría 705,6 kHz de portadora DoP.
+        assert_eq!(
+            steps(&dsd(11_289_600), &dsd_caps()),
+            [(Native, 352_800, DsdU32Be), (Shared, 88_200, S32Le)]
+        );
+    }
+
+    #[test]
+    fn a_degraded_or_absent_dsd_rate_is_not_offered() {
+        let mut c = dsd_caps();
+        c.degraded_dsd_rates = vec![2_822_400];
+        assert_eq!(steps(&dsd(2_822_400), &c)[0].0, Dop);
+        c.dop = Some(vec![2_822_400]);
+        assert_eq!(steps(&dsd(2_822_400), &c), [(Shared, 88_200, S32Le)]);
+        let mut c = dsd_caps();
+        c.native_rates.clear();
+        c.dop = None;
+        assert_eq!(steps(&dsd(2_822_400), &c), [(Shared, 88_200, S32Le)]);
+    }
+
+    #[test]
+    fn dsd_bits_are_not_offered_without_opt_in_or_at_lower_volume() {
+        let device = DevicePath("hw:CARD=Q1,DEV=0".into());
+        let mut quiet = opted();
+        quiet.dsp.volume_db = -6.0;
+        for policy in [Policy::default(), quiet] {
+            let all = ladder(&dsd(2_822_400), &dsd_caps(), &policy, &device);
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].rung, Shared);
+        }
     }
 
     #[test]

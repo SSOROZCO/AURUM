@@ -12,8 +12,8 @@
 use std::time::{Duration, Instant};
 
 use crate::hal::{
-    Attempt, Caps, Intent, PcmSink, Policy, Prepared, ServerEvidence, SinkError, SinkErrorKind,
-    Target, Written,
+    Attempt, Caps, Intent, PcmSink, Policy, Prepared, RungId, ServerEvidence, SinkError,
+    SinkErrorKind, Target, Written,
 };
 use crate::ladder::ladder;
 use crate::packer::{Packer, SampleBlock, SourceBlock, ramp};
@@ -87,12 +87,25 @@ struct Active {
 /// Lo que decide si el PCM abierto sirve: destino (dispositivo), tasa, formato
 /// y canales.
 fn same_pcm(a: &Attempt, b: &Attempt) -> bool {
-    a.target == b.target && a.rate == b.rate && a.format == b.format && a.channels == b.channels
+    a.target == b.target
+        && a.rate == b.rate
+        && a.format == b.format
+        && a.channels == b.channels
+        // Entrar o salir de DoP no se hace sobre el flujo abierto.
+        && (a.rung == RungId::Dop) == (b.rung == RungId::Dop)
+}
+
+/// El escalón entrega los bits DSD: el origen manda las palabras armadas.
+pub fn is_raw(rung: RungId) -> bool {
+    matches!(rung, RungId::Native | RungId::Dop)
 }
 
 /// Empaquetador nuevo para este tema, probado a volumen máximo y ya con el
 /// volumen pedido.
 fn packer_for(attempt: &Attempt, intent: &Intent, policy: &Policy) -> Result<Packer, SinkError> {
+    if is_raw(attempt.rung) {
+        return Packer::raw(attempt.format);
+    }
     let mut packer = Packer::new(attempt.format, intent.depth)?;
     probe(&packer, intent.depth)?;
     packer.set_volume(policy.dsp.volume_db);
@@ -311,6 +324,13 @@ impl Engine {
             .flatten();
         let dsp = &active.policy.dsp;
         let dsd = active.intent.dsd_rate.is_some();
+        let dsd_output = match active.attempt.rung {
+            _ if !dsd => DsdOutput::None,
+            RungId::Native => DsdOutput::Native,
+            RungId::Dop => DsdOutput::Dop,
+            _ => DsdOutput::Pcm,
+        };
+        let raw = is_raw(active.attempt.rung);
         // El PCM que sale de un DSD no tiene "bits de origen": comparar contra
         // el bit del DSD inventaría un relleno con ceros.
         let source_depth = match active.attempt.format.bits() {
@@ -322,14 +342,15 @@ impl Engine {
             // Al servidor lo señala `exclusive`; no es además un plugin.
             hw_device: !exclusive || sink.device().0.starts_with("hw:"),
             carrier_rate,
-            file_rate: active.intent.file_rate,
+            // En nativo y DoP la portadora es la tasa del origen.
+            file_rate: if raw { asked } else { active.intent.file_rate },
             dsd_rate: active.intent.dsd_rate,
             source_depth,
             negotiated_rate,
             measured_rate,
             written_format,
             dsd_source: dsd,
-            dsd_output: if dsd { DsdOutput::Pcm } else { DsdOutput::None },
+            dsd_output,
             native_dsd_available: active.native_dsd,
             software_volume_db: dsp.volume_db,
             replay_gain: dsp.replay_gain,
@@ -356,8 +377,11 @@ impl Engine {
         };
         let mut block = SampleBlock::S16(&[]);
         active.packer.pack(src, &mut block)?;
+        // `SampleBlock::Dsd` cuenta bytes; quien llama cuenta palabras.
+        let unit = if matches!(block, SampleBlock::Dsd(_)) { 4 } else { 1 };
         match sink.write(&block) {
             Ok(written) => {
+                let written = Written { samples: written.samples / unit };
                 active.clipped += active.packer.clipped_before(written.samples);
                 active.through_float |= matches!(src, SourceBlock::F32(_));
                 Ok(written)
@@ -375,8 +399,12 @@ impl Engine {
             .is_some_and(|a| matches!(a.attempt.target, Target::Exclusive(_)))
     }
 
+    /// En nativo y DoP no hay volumen que aplicar ni que declarar: quien
+    /// llama tiene que volver a cargar el tema.
     pub fn set_volume(&mut self, db: f64) {
-        if let Some(active) = &mut self.active {
+        if let Some(active) = &mut self.active
+            && !is_raw(active.attempt.rung)
+        {
             active.packer.set_volume(db);
             active.policy.dsp.volume_db = db;
         }
@@ -962,6 +990,102 @@ mod tests {
         play(&mut r, 16);
         r.engine.write(&SourceBlock::F32(&[0.0, 0.0])).unwrap();
         assert!(r.engine.verdict().reasons().contains(&Reason::IntegerViaFloat));
+    }
+
+    fn dsd_intent() -> Intent {
+        Intent {
+            file_rate: 88_200,
+            dsd_rate: Some(2_822_400),
+            ..intent(32)
+        }
+    }
+
+    fn dsd_caps() -> Caps {
+        Caps {
+            native_dsd: true,
+            native_rates: vec![88_200],
+            dop: Some(Vec::new()),
+            ..FakeCaps::q1(true)
+        }
+    }
+
+    /// El sink exclusivo del banco no sabe de DSD: se le ponen las capacidades.
+    fn dsd_rig(script: Script) -> Rig {
+        let mut r = rig(Script::new(), Script::new());
+        let device = DevicePath("hw:CARD=Q1,DEV=0".into());
+        r.engine.exclusive = Box::new(Spy {
+            inner: FakeSink::new(device, dsd_caps(), script),
+            server: false,
+            log: r.exclusive_log.clone(),
+            wire: r.wire.clone(),
+        });
+        r
+    }
+
+    fn play_dsd(r: &mut Rig) -> PathVerdict {
+        r.engine.play(&dsd_intent(), &dsd_caps(), &opted())
+    }
+
+    #[test]
+    fn a_failed_native_falls_to_dop_and_is_remembered() {
+        let script = Script::new().push(RungId::Native, Point::Open, fail(SinkErrorKind::OpenFailed));
+        let mut r = dsd_rig(script);
+        let v = play_dsd(&mut r);
+        assert_eq!(rung(&r), Some(RungId::Dop));
+        assert_eq!(v.history().len(), 1);
+        assert_eq!(v.history()[0].reason, Reason::DeviceOpenFailed);
+        assert!(!v.reasons().contains(&Reason::DsdToPcm));
+        assert!(!v.reasons().contains(&Reason::Resampled));
+        assert!(r.server_log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_busy_dac_on_native_tries_nothing_else() {
+        let mut r = dsd_rig(Script::new().push(RungId::Native, Point::Open, ebusy()));
+        play_dsd(&mut r);
+        assert!(r.engine.dac_busy());
+        assert_eq!(rung(&r), None);
+        assert_eq!(r.exclusive_log.lock().unwrap().len(), 1);
+        assert!(r.server_log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn native_words_reach_the_sink_as_bytes_and_come_back_as_words() {
+        let script = Script::new().push(RungId::Native, Point::PartialWrite, Fault::Partial(1));
+        let mut r = dsd_rig(script);
+        play_dsd(&mut r);
+        assert_eq!(rung(&r), Some(RungId::Native));
+        let words = [0x0102_0304, 0x0506_0708, 0x090A_0B0C, 0x0D0E_0F10];
+        // Entra un cuadro: dos palabras, ocho bytes.
+        let written = r.engine.write(&SourceBlock::S32(&words)).unwrap();
+        assert_eq!(written.samples, 2);
+        assert_eq!(r.engine.pending_frames(), Some(1));
+        let written = r.engine.write(&SourceBlock::S32(&words[2..])).unwrap();
+        assert_eq!(written.samples, 2);
+        assert_eq!(r.engine.pending_frames(), Some(2));
+    }
+
+    #[test]
+    fn native_is_green_and_never_claims_a_volume_it_did_not_apply() {
+        let mut r = dsd_rig(Script::new());
+        let v = play_dsd(&mut r);
+        assert!(v.is_bit_perfect(), "{v:?}");
+        r.engine.set_volume(-6.0);
+        r.engine.write(&SourceBlock::S32(&[1, 2])).unwrap();
+        assert_eq!(*r.wire.lock().unwrap(), SampleBlock::S32(&[1, 2]).to_bytes());
+        assert!(!r.engine.verdict().reasons().contains(&Reason::SoftwareVolume));
+    }
+
+    #[test]
+    fn dop_and_pcm_do_not_share_the_open_stream() {
+        let mut r = dsd_rig(Script::new());
+        let caps = Caps { native_rates: Vec::new(), ..dsd_caps() };
+        r.engine.play(&dsd_intent(), &caps, &opted());
+        assert_eq!(rung(&r), Some(RungId::Dop));
+        let pcm = Intent { file_rate: 176_400, ..intent(24) };
+        r.engine.play(&pcm, &caps, &opted());
+        assert_eq!(rung(&r), Some(RungId::Exact));
+        assert!(!r.engine.reused());
     }
 
     #[test]

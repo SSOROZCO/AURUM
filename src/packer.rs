@@ -193,6 +193,8 @@ pub struct Packer {
     gain: Option<f64>,
     /// Posiciones del último bloque que saturaron, en orden.
     clipped: Vec<usize>,
+    /// DSD nativo o DoP: las palabras ya vienen armadas y no se tocan.
+    raw: bool,
 }
 
 impl Packer {
@@ -209,6 +211,25 @@ impl Packer {
             bytes: Vec::new(),
             gain: None,
             clipped: Vec::new(),
+            raw: false,
+        })
+    }
+
+    /// Para palabras de `dsd_u32_be` o `dop_s32_le`: pasan tal cual, sin
+    /// volumen ni conversión.
+    pub fn raw(format: SampleFormat) -> Result<Self, SinkError> {
+        if !matches!(format, SampleFormat::DsdU32Be | SampleFormat::S32Le) {
+            return Err(SinkError::new(SinkErrorKind::FormatRejected));
+        }
+        Ok(Self {
+            format,
+            depth: SourceDepth::Integer(32),
+            b16: Vec::new(),
+            b32: Vec::new(),
+            bytes: Vec::new(),
+            gain: None,
+            clipped: Vec::new(),
+            raw: true,
         })
     }
 
@@ -315,6 +336,21 @@ impl Packer {
         out: &mut SampleBlock<'p>,
     ) -> Result<Written, SinkError> {
         self.clipped.clear();
+        if self.raw {
+            let SourceBlock::S32(words) = src else {
+                return Err(pack_failed());
+            };
+            if self.format == SampleFormat::DsdU32Be {
+                self.bytes.clear();
+                self.bytes.extend(words.iter().flat_map(|w| w.to_ne_bytes()));
+                *out = SampleBlock::Dsd(&self.bytes);
+                return Ok(Written { samples: self.bytes.len() });
+            }
+            self.b32.clear();
+            self.b32.extend_from_slice(words);
+            *out = SampleBlock::S32(&self.b32);
+            return Ok(Written { samples: words.len() });
+        }
         let wide = match self.gain {
             None => self.justify(src)?,
             Some(gain) => self.attenuate(src, gain)?,
@@ -593,6 +629,21 @@ mod tests {
                 0, 0x55, 3, 0xFA, 0, 0x55, 0x55, 0xFA,
             ]
         );
+    }
+
+    #[test]
+    fn a_raw_packer_copies_the_words_and_ignores_volume() {
+        let words = [i32::from_ne_bytes([1, 2, 3, 4]), i32::from_ne_bytes([5, 6, 7, 8])];
+        for format in [DsdU32Be, S32Le] {
+            let mut p = Packer::raw(format).unwrap();
+            p.set_volume(-20.0);
+            let mut out = SampleBlock::S16(&[]);
+            p.pack(&SourceBlock::S32(&words), &mut out).unwrap();
+            assert_eq!(out.to_bytes(), [1, 2, 3, 4, 5, 6, 7, 8]);
+            let mut other = SampleBlock::S16(&[]);
+            assert!(p.pack(&SourceBlock::F32(&[0.0]), &mut other).is_err());
+        }
+        assert!(Packer::raw(S16Le).is_err());
     }
 
     #[test]

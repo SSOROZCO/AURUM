@@ -455,11 +455,13 @@ mod linux {
     use super::*;
     use crate::alsa_sink::AlsaSink;
     use crate::decode::{DecodeError, TrackDecoder};
-    use crate::dsd::{DsdStream, parse_dsd_header};
+    use crate::dsd::{DsdReader, DsdStream, parse_dsd_header};
     use crate::engine::Engine;
-    use crate::hal::{Caps, DevicePath, DspState, Intent, Policy};
+    use crate::hal::{Attempt, Caps, DevicePath, DspState, Intent, Policy, RungId};
     use crate::verdict::Lang;
-    use crate::packer::SourceBlock;
+    use crate::engine::is_raw;
+    use crate::packer::{SourceBlock, dop_s32_le, dsd_u32_be};
+    use crate::verdict::UNITY_TOLERANCE_DB;
     use crate::profile::{DeviceProfile, ProfileStore, Serial, Strength};
     use crate::registry::{Registry, route};
     use crate::selector::{self, Fault, OptIn, Row};
@@ -472,9 +474,27 @@ mod linux {
     /// Ruta que no se puede medir: sin nodo fijado no se sabe adónde va.
     const UNMEASURED: &str = "sin-medicion";
 
-    /// CRIBA como origen de la sesión: DSD convertido a PCM.
+    /// Los bits DSD sin convertir, en la forma que pide el escalón.
+    struct Bits {
+        reader: DsdReader,
+        rung: RungId,
+        words: Vec<i32>,
+        /// Cuadro de portadora que sigue: de él sale el marcador DoP.
+        frame: u64,
+    }
+
+    impl Bits {
+        /// Bytes por canal en cada cuadro.
+        fn per_frame(&self) -> usize {
+            if self.rung == RungId::Native { 4 } else { 2 }
+        }
+    }
+
+    /// El origen DSD: CRIBA a PCM, o los bits tal cual si ganó nativo o DoP.
     struct Dsd {
+        path: PathBuf,
         stream: DsdStream,
+        bits: Option<Bits>,
         block: Vec<f32>,
         native: u32,
         rate: u32,
@@ -488,7 +508,9 @@ mod linux {
             let rate = stream.sample_rate().get();
             let seconds = stream.total_duration().unwrap_or_default().as_secs_f64();
             Ok(Self {
+                path: path.to_path_buf(),
                 stream,
+                bits: None,
                 block: Vec::with_capacity(CHUNK * 2),
                 native,
                 rate,
@@ -499,24 +521,64 @@ mod linux {
 
     impl Source for Dsd {
         fn intent(&self) -> Intent {
+            let file_rate = match &self.bits {
+                Some(bits) => self.native / (bits.per_frame() as u32 * 8),
+                None => self.rate,
+            };
             Intent {
                 channels: 2,
-                file_rate: self.rate,
+                file_rate,
                 dsd_rate: Some(self.native),
                 depth: SourceDepth::Float(32),
                 lossy: false,
             }
         }
         fn total_frames(&self) -> Option<u64> {
-            Some(self.total)
+            Some(match &self.bits {
+                Some(bits) => bits.reader.len().div_ceil(bits.per_frame() as u64),
+                None => self.total,
+            })
+        }
+        fn adopt(&mut self, attempt: &Attempt) -> Result<(), DecodeError> {
+            self.bits = if is_raw(attempt.rung) {
+                let reader = DsdReader::open(&self.path)
+                    .map_err(|e| DecodeError::Corrupt(e.to_string()))?;
+                Some(Bits { reader, rung: attempt.rung, words: Vec::new(), frame: 0 })
+            } else {
+                None
+            };
+            Ok(())
         }
         fn next_block(&mut self) -> Result<Option<SourceBlock<'_>>, DecodeError> {
+            if let Some(bits) = &mut self.bits {
+                let data = bits
+                    .reader
+                    .read(CHUNK * bits.per_frame())
+                    .map_err(|e| DecodeError::Corrupt(e.to_string()))?;
+                let channels: Vec<&[u8]> = data.iter().map(Vec::as_slice).collect();
+                let msb = bits.reader.msb_first();
+                bits.words = if bits.rung == RungId::Native {
+                    dsd_u32_be(&channels, msb)
+                        .chunks_exact(4)
+                        .map(|w| i32::from_ne_bytes([w[0], w[1], w[2], w[3]]))
+                        .collect()
+                } else {
+                    dop_s32_le(&channels, msb, bits.frame)
+                };
+                bits.frame += (bits.words.len() / 2) as u64;
+                return Ok((!bits.words.is_empty()).then_some(SourceBlock::S32(&bits.words)));
+            }
             self.block.clear();
             self.block.extend(self.stream.by_ref().take(CHUNK * 2));
             self.block.truncate(self.block.len() / 2 * 2);
             Ok((!self.block.is_empty()).then_some(SourceBlock::F32(&self.block)))
         }
         fn seek(&mut self, frame: u64) -> Result<u64, DecodeError> {
+            if let Some(bits) = &mut self.bits {
+                bits.reader.seek(frame * bits.per_frame() as u64);
+                bits.frame = frame;
+                return Ok(frame);
+            }
             let to = Duration::from_secs_f64(frame as f64 / f64::from(self.rate));
             self.stream
                 .try_seek(to)
@@ -682,6 +744,8 @@ mod linux {
                 formats: Vec::new(),
                 max_channels: 0,
                 native_dsd: false,
+                native_rates: Vec::new(),
+                dop: None,
                 degraded_dsd_rates: Vec::new(),
                 momentary_available: false,
             };
@@ -733,12 +797,22 @@ mod linux {
             let played = if dsd {
                 match Dsd::open(path, self.dsd_rate) {
                     Ok(source) => {
-                        self.rate = source.rate;
-                        eprintln!(
-                            "motor: DSD {} Hz convertido a PCM {} Hz por CRIBA",
-                            source.native, source.rate
-                        );
-                        session.play_source(source, &caps, &policy)
+                        let (native, pcm) = (source.native, source.rate);
+                        self.rate = pcm;
+                        let played = session.play_source(source, &caps, &policy);
+                        match session.attempt().map(|a| (a.rung, a.rate)) {
+                            Some((RungId::Native, hz)) => {
+                                eprintln!("motor: DSD {native} Hz nativo a {hz} Hz")
+                            }
+                            Some((RungId::Dop, hz)) => {
+                                eprintln!("motor: DSD {native} Hz por DoP a {hz} Hz")
+                            }
+                            Some(_) => eprintln!(
+                                "motor: DSD {native} Hz convertido a PCM {pcm} Hz por CRIBA"
+                            ),
+                            None => {}
+                        }
+                        played
                     }
                     Err(e) => {
                         session.stop();
@@ -759,6 +833,10 @@ mod linux {
                     }
                 }
             };
+            // En nativo y DoP la posición se cuenta en cuadros de portadora.
+            if let Some(rate) = session.rate() {
+                self.rate = rate;
+            }
             if let Err(e) = played {
                 eprintln!("motor: no suena {}: {e:?}", path.display());
                 if session.dac_busy() {
@@ -785,6 +863,25 @@ mod linux {
             }
         }
 
+        /// Nativo y DoP no pueden bajar el volumen: el tema se vuelve a cargar
+        /// en la misma posición y va por CRIBA. `true` si lo hizo.
+        fn leave_raw_dsd(&mut self) -> bool {
+            if decibels(self.volume).abs() <= UNITY_TOLERANCE_DB {
+                return false;
+            }
+            let Some((_, _, session)) = &mut self.session else { return false };
+            if !session.attempt().is_some_and(|a| is_raw(a.rung))
+                || !matches!(session.state(), State::Playing | State::Paused)
+            {
+                return false;
+            }
+            let at = session.position() as f64 / f64::from(self.rate.max(1));
+            eprintln!("motor: volumen menor que el máximo; el DSD pasa a CRIBA a los {at:.1} s");
+            let path = self.playing.clone();
+            self.load(&path, at);
+            true
+        }
+
         fn handle(&mut self, command: Cmd) -> bool {
             self.dirty = true;
             match command {
@@ -802,6 +899,10 @@ mod linux {
                     self.volume = volume;
                     if let Some((_, _, session)) = &mut self.session {
                         session.set_volume(decibels(volume));
+                        // En pausa no: se soltaría el DAC.
+                        if session.state() == State::Playing {
+                            self.leave_raw_dsd();
+                        }
                     }
                 }
                 Cmd::Pause => {
@@ -824,7 +925,9 @@ mod linux {
                     // Con el DAC ocupado, `play` es volver a intentar.
                     if let Some((path, at)) = self.busy.take() {
                         self.load(&path, at);
-                    } else if let Some((_, _, session)) = &mut self.session {
+                    } else if !self.leave_raw_dsd()
+                        && let Some((_, _, session)) = &mut self.session
+                    {
                         match session.resume() {
                             Ok(()) => eprintln!("motor: sigue"),
                             Err(e) => eprintln!("motor: no se pudo seguir: {e:?}"),
@@ -1028,6 +1131,9 @@ mod linux {
     mod worker_tests {
         use super::*;
         use crate::devices::tests::{proc, sys};
+        use crate::hal::Target;
+        use crate::packer::SampleBlock;
+        use crate::probe::SampleFormat;
         use crate::nodes::DumpSource;
 
         struct NoNodes;
@@ -1036,6 +1142,56 @@ mod linux {
             fn dump(&self) -> Result<String, String> {
                 Ok("[]".into())
             }
+        }
+
+        fn bits_source(tag: &str) -> (Dsd, PathBuf) {
+            let mut file = vec![0u8; 92];
+            file[0..4].copy_from_slice(b"DSD ");
+            file[52..56].copy_from_slice(&2u32.to_le_bytes());
+            file[56..60].copy_from_slice(&2_822_400u32.to_le_bytes());
+            file[60..64].copy_from_slice(&8u32.to_le_bytes());
+            file[64..72].copy_from_slice(&80u64.to_le_bytes()); // 10 bytes por canal
+            file[72..76].copy_from_slice(&4096u32.to_le_bytes());
+            file.extend(vec![0x55; 8192]);
+            let path = std::env::temp_dir().join(format!("aurum-bits-{tag}-{}.dsf", std::process::id()));
+            std::fs::write(&path, file).unwrap();
+            (Dsd::open(&path, 88_200).unwrap(), path)
+        }
+
+        #[test]
+        fn a_dsd_source_gives_what_the_winning_rung_asks() {
+            let (mut source, path) = bits_source("source");
+            let attempt = |rung| Attempt {
+                rung,
+                target: Target::Server,
+                rate: 0,
+                format: SampleFormat::S32Le,
+                channels: 2,
+                resampler: None,
+                dsp: DspState::default(),
+            };
+            let bytes = |b: Option<SourceBlock<'_>>| match b {
+                Some(SourceBlock::S32(w)) => SampleBlock::S32(w).to_bytes(),
+                _ => Vec::new(),
+            };
+            source.adopt(&attempt(RungId::Native)).unwrap();
+            assert_eq!((source.intent().file_rate, source.total_frames()), (88_200, Some(3)));
+            // 10 bytes de música y 2 de silencio; ni un cero.
+            assert_eq!(bytes(source.next_block().unwrap()), [0x55; 24]);
+            assert!(source.next_block().unwrap().is_none());
+
+            source.adopt(&attempt(RungId::Dop)).unwrap();
+            assert_eq!((source.intent().file_rate, source.total_frames()), (176_400, Some(5)));
+            assert_eq!(source.seek(3).unwrap(), 3);
+            // Cuadro impar: sigue el marcador 0xFA.
+            assert_eq!(
+                bytes(source.next_block().unwrap())[..12],
+                [0, 0x55, 0x55, 0xFA, 0, 0x55, 0x55, 0xFA, 0, 0x55, 0x55, 0x05]
+            );
+
+            source.adopt(&attempt(RungId::Shared)).unwrap();
+            assert_eq!(source.intent().file_rate, 88_200);
+            std::fs::remove_file(path).unwrap();
         }
 
         /// Sin almacén de perfiles.

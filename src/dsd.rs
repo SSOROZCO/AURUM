@@ -140,6 +140,56 @@ mod tests {
         h
     }
 
+    fn write_temp(tag: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("aurum-read-{}-{tag}", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_dsf_reader_splits_blocks_and_stops_at_sample_count() {
+        let mut file = dsf(1);
+        file[64..72].copy_from_slice(&48u64.to_le_bytes()); // 6 bytes por canal
+        file[72..76].copy_from_slice(&4u32.to_le_bytes());
+        file.extend([1, 2, 3, 4, 11, 12, 13, 14, 5, 6, 0, 0, 15, 16, 0, 0]);
+        let path = write_temp("r.dsf", &file);
+        let mut r = DsdReader::open(&path).unwrap();
+        assert_eq!(r.len(), 6);
+        assert_eq!(r.read(3).unwrap(), [[1, 2, 3], [11, 12, 13]]);
+        assert_eq!(r.read(100).unwrap(), [[4, 5, 6], [14, 15, 16]]);
+        assert!(r.read(100).unwrap().iter().all(Vec::is_empty));
+        r.seek(4);
+        assert_eq!(r.read(2).unwrap(), [[5, 6], [15, 16]]);
+        // Truncado: se dice.
+        std::fs::write(&path, &file[..100]).unwrap();
+        r.seek(0);
+        assert!(r.read(6).is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn the_dff_reader_splits_interleaved_bytes() {
+        let mut file = b"FRM8".to_vec();
+        file.extend(100u64.to_be_bytes());
+        file.extend(b"DSD PROP");
+        file.extend(34u64.to_be_bytes());
+        file.extend(b"SND FS  ");
+        file.extend(4u64.to_be_bytes());
+        file.extend(2_822_400u32.to_be_bytes());
+        file.extend(b"CHNL");
+        file.extend(2u64.to_be_bytes());
+        file.extend(2u16.to_be_bytes());
+        file.extend(b"DSD ");
+        file.extend(32u64.to_be_bytes());
+        file.extend((0..32u8).collect::<Vec<_>>());
+        let path = write_temp("r.dff", &file);
+        let mut r = DsdReader::open(&path).unwrap();
+        assert_eq!(r.len(), 16);
+        r.seek(14);
+        assert_eq!(r.read(4).unwrap(), [[28, 30], [29, 31]]);
+        std::fs::remove_file(&path).unwrap();
+    }
+
     #[test]
     fn dsf_declares_its_bit_order() {
         assert!(!parse("lsb.dsf", &dsf(1)).unwrap().msb_first);
@@ -176,6 +226,79 @@ mod tests {
         assert_eq!(info.channels, 2);
         assert_eq!(info.out_sample_rate, 48000);
         println!("OK header: {:?}", info);
+    }
+}
+
+/// Los bytes DSD de cada canal, separados y cortados en `sample_count`: el
+/// relleno con ceros del último bloque DSF nunca sale.
+#[allow(dead_code)] // los binarios de `src/bin` que incluyen este archivo no lo usan
+pub struct DsdReader {
+    file: File,
+    info: DsdInfo,
+    /// Byte por canal donde sigue la lectura.
+    at: u64,
+}
+
+#[allow(dead_code)]
+impl DsdReader {
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        let info = parse_dsd_header(path)?;
+        if info.channels == 0 || (!info.is_dff && info.block_size == 0) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "cabecera DSD sin canales o bloque"));
+        }
+        Ok(Self { file: File::open(path)?, info, at: 0 })
+    }
+
+    pub fn msb_first(&self) -> bool {
+        self.info.msb_first
+    }
+
+    /// Bytes enteros por canal. Menos de 8 bits sueltos al final no salen.
+    pub fn len(&self) -> u64 {
+        self.info.sample_count / 8
+    }
+
+    pub fn seek(&mut self, byte: u64) {
+        self.at = byte.min(self.len());
+    }
+
+    /// Hasta `max` bytes por canal; vacíos al final. Un archivo más corto que
+    /// lo que declara es un error, no un final.
+    pub fn read(&mut self, max: usize) -> std::io::Result<Vec<Vec<u8>>> {
+        let channels = self.info.channels;
+        let count = (max as u64).min(self.len() - self.at) as usize;
+        let mut out = vec![Vec::with_capacity(count); channels];
+        if self.info.is_dff {
+            let mut data = vec![0u8; count * channels];
+            self.file.seek(SeekFrom::Start(self.info.data_offset + self.at * channels as u64))?;
+            self.file.read_exact(&mut data)?;
+            for frame in data.chunks_exact(channels) {
+                for (channel, &byte) in out.iter_mut().zip(frame) {
+                    channel.push(byte);
+                }
+            }
+        } else {
+            // DSF: un bloque entero por canal, uno detrás del otro.
+            let block = self.info.block_size as u64;
+            let mut done = 0;
+            while done < count {
+                let pos = self.at + done as u64;
+                let take = ((block - pos % block) as usize).min(count - done);
+                for (index, channel) in out.iter_mut().enumerate() {
+                    let offset = self.info.data_offset
+                        + (pos / block) * block * channels as u64
+                        + index as u64 * block
+                        + pos % block;
+                    let start = channel.len();
+                    channel.resize(start + take, 0);
+                    self.file.seek(SeekFrom::Start(offset))?;
+                    self.file.read_exact(&mut channel[start..])?;
+                }
+                done += take;
+            }
+        }
+        self.at += count as u64;
+        Ok(out)
     }
 }
 

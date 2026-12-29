@@ -94,6 +94,7 @@ pub fn alsa_format(format: SampleFormat) -> Option<Format> {
         SampleFormat::S24_3Le => Some(Format::S243LE),
         SampleFormat::S32Le => Some(Format::S32LE),
         SampleFormat::S32Be => Some(Format::S32BE),
+        SampleFormat::DsdU32Be => Some(Format::DSDU32BE),
         _ => None,
     }
 }
@@ -105,6 +106,7 @@ pub fn sample_format(format: Format) -> SampleFormat {
         SampleFormat::S24_3Le,
         SampleFormat::S32Le,
         SampleFormat::S32Be,
+        SampleFormat::DsdU32Be,
     ]
     .into_iter()
     .find(|&f| alsa_format(f) == Some(format))
@@ -211,7 +213,7 @@ pub fn closer() -> &'static Closer {
 }
 
 /// Escribe todos los bytes, esperando al dispositivo. Cuenta los cortes y
-/// devuelve las muestras que entraron.
+/// devuelve las muestras que entraron (bytes si es DSD).
 pub fn write_frames(
     pcm: &PCM,
     format: SampleFormat,
@@ -280,7 +282,8 @@ pub fn write_frames(
         }
     }
 
-    let samples = done / sample_bytes(format);
+    // En DSD las muestras son bytes, como en `SampleBlock::Dsd`.
+    let samples = if format.is_dsd() { done } else { done / sample_bytes(format) };
     match fatal {
         Some(error) => Err(error),
         None => Ok(Written { samples }),
@@ -657,6 +660,16 @@ mod tests {
         assert_eq!(classify(Stage::Write, EINVAL), SinkErrorKind::OpenFailed);
         assert_eq!(classify(Stage::Control, 5), SinkErrorKind::OpenFailed);
         assert_eq!(sink_error(Stage::Open, "x", EINVAL).note, None);
+    }
+
+    #[test]
+    fn dsd_u32_be_is_written_and_counted_in_bytes() {
+        let (mut sink, prepared) = null(SampleFormat::DsdU32Be);
+        assert_eq!(prepared.format, Some(SampleFormat::DsdU32Be));
+        let written = sink.write(&SampleBlock::Dsd(&[0x55; 32])).unwrap();
+        assert_eq!(written.samples, 32);
+        // Medio cuadro no entra.
+        assert!(sink.write(&SampleBlock::Dsd(&[0x55; 4])).is_err());
     }
 
     #[test]

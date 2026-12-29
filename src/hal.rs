@@ -127,6 +127,12 @@ pub struct Caps {
     pub formats: Vec<FormatRates>,
     pub max_channels: u32,
     pub native_dsd: bool,
+    /// Tasas de cuadro (portadora) de los altsets `DSD_U32_BE`. Van aparte de
+    /// `formats`: no son tasas PCM.
+    pub native_rates: Vec<u32>,
+    /// `None`: no se ofrece DoP. `Some`: se ofrece, menos en las tasas DSD
+    /// que lista.
+    pub dop: Option<Vec<u32>>,
     pub degraded_dsd_rates: Vec<u32>,
     pub momentary_available: bool,
 }
@@ -445,6 +451,8 @@ impl FakeCaps {
             ),
             max_channels: 2,
             native_dsd: false,
+            native_rates: Vec::new(),
+            dop: None,
             degraded_dsd_rates: vec![11_289_600],
             momentary_available,
         }
@@ -525,15 +533,19 @@ impl FakeSink {
         self.check(a.rung, Point::Open)?;
 
         let rate_fault = self.check(a.rung, Point::NegotiateRate)?;
-        if !self.caps.has_rate(a.rate) {
+        let dsd_rate = a.format.is_dsd() && self.caps.native_rates.contains(&a.rate);
+        if !dsd_rate && !self.caps.has_rate(a.rate) {
             return Err(SinkError::new(SinkErrorKind::RateRejected));
         }
         let format_fault = self.check(a.rung, Point::NegotiateFormat)?;
-        let dsd_without_native = a.format.is_dsd() && !self.caps.native_dsd;
-        if !self.caps.supports(a.format, a.rate)
+        let supported = if a.format.is_dsd() {
+            self.caps.native_dsd && self.caps.native_rates.contains(&a.rate)
+        } else {
+            self.caps.supports(a.format, a.rate)
+        };
+        if !supported
             || a.channels == 0
             || a.channels > self.caps.max_channels
-            || dsd_without_native
         {
             return Err(SinkError::new(SinkErrorKind::FormatRejected));
         }

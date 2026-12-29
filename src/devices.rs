@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use crate::hal::{Caps, DevicePath, FormatRates, RateInterval, RateSet};
-use crate::probe::{Altset, Device, scan};
+use crate::probe::{Altset, Device, SampleFormat, scan};
 use crate::profile::{DeviceIdent, DeviceKey, DeviceProfile, RateVerdict, Serial};
 
 /// Las tarjetas en sysfs, donde `cardN/device` es la interfaz USB.
@@ -38,7 +38,14 @@ impl OutputDevice {
 
     /// `None` si la capacidad no se conoce.
     pub fn caps(&self, profile: &DeviceProfile) -> Option<Caps> {
-        caps(self.descriptors.as_ref()?, profile)
+        let mut caps = caps(self.descriptors.as_ref()?, profile)?;
+        // Sin identidad USB legible no se ven las tasas que se midieron mal:
+        // ni nativo ni DoP.
+        if self.ident.usbid.is_none() || matches!(self.ident.serial, Serial::Unreadable(_)) {
+            caps.native_rates.clear();
+            caps.dop = None;
+        }
+        Some(caps)
     }
 }
 
@@ -160,15 +167,28 @@ pub fn caps(descriptors: &Device, profile: &DeviceProfile) -> Option<Caps> {
     if formats.is_empty() {
         return None;
     }
+    let mut native_rates: Vec<u32> = descriptors
+        .playback_altsets()
+        .filter(|a| a.format == SampleFormat::DsdU32Be && a.channels >= 2)
+        .flat_map(|a| a.rates.candidates())
+        .collect();
+    native_rates.sort_unstable();
+    native_rates.dedup();
     Some(Caps {
         formats,
         max_channels,
-        // Para cuando haya escalones DSD: un DAC USB sin `usbid` legible no
-        // debe permitir nativo. Un dispositivo con descriptores es USB; sin
-        // `usbid` su clave es `CARD=<id>`, que no tiene las tasas medidas, y
-        // una `Degraded` se vería como `Untested`. Lo mismo con la serie
-        // ilegible (`Serial::Unreadable`): no ve lo que no se mudó. Hoy DSD va
-        // solo a Shared.
+        native_rates,
+        dop: Some(
+            profile
+                .dop
+                .iter()
+                .filter(|(_, v)| !v.allows_native())
+                .map(|(&rate, _)| rate)
+                .collect(),
+        ),
+        // Sin `usbid` o con la serie ilegible, `OutputDevice::caps` quita las
+        // tasas DSD: la clave no tiene las medidas y una `Degraded` se vería
+        // como `Untested`.
         native_dsd: descriptors.has_native_dsd(),
         // El probe no las conoce: salen de lo que se midió y guardó.
         degraded_dsd_rates: profile
@@ -186,7 +206,6 @@ pub fn caps(descriptors: &Device, profile: &DeviceProfile) -> Option<Caps> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::probe::SampleFormat;
     use std::fs;
     use std::path::PathBuf;
 
@@ -360,6 +379,24 @@ Capture:
             .map(|d| d.ident.usbid)
             .collect();
         assert_eq!(ids, [None, Some("2972:0035".to_string()), None]);
+    }
+
+    #[test]
+    fn dsd_rates_need_a_readable_usb_identity() {
+        let found = enumerate(&proc("dsd"), &sys("dsd"));
+        let mut device = found
+            .into_iter()
+            .find(|d| d.descriptors.as_ref().is_some_and(Device::has_native_dsd))
+            .unwrap();
+        let blank = DeviceProfile::default();
+        device.ident.usbid = Some("2972:0047".into());
+        device.ident.serial = Serial::Usable("UNIDAD1".into());
+        let known = device.caps(&blank).unwrap();
+        // Los ocho canales del altset de prueba alcanzan para estéreo.
+        assert_eq!((known.native_rates, known.dop), (vec![352_800], Some(Vec::new())));
+        device.ident.usbid = None;
+        let unknown = device.caps(&blank).unwrap();
+        assert_eq!((unknown.native_rates, unknown.dop), (Vec::new(), None));
     }
 
     #[test]

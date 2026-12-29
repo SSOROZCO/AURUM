@@ -53,6 +53,11 @@ pub trait Source: Send + 'static {
     fn bad_packets(&self) -> u64 {
         0
     }
+    /// Solo para DSD: el escalón ganó y el origen entrega lo que pide. Después
+    /// se vuelven a leer `intent` y `total_frames`.
+    fn adopt(&mut self, _attempt: &Attempt) -> Result<(), DecodeError> {
+        Ok(())
+    }
 }
 
 impl Source for TrackDecoder {
@@ -211,6 +216,16 @@ fn decode<S: Source>(
         }
         ring.finish();
         finished = true;
+    }
+}
+
+fn first_block<S: Source>(source: &mut S, into: &mut Samples) -> Result<(), DecodeError> {
+    match source.next_block()? {
+        Some(block) => {
+            into.set(&block);
+            Ok(())
+        }
+        None => Err(DecodeError::Corrupt("no hay audio".into())),
     }
 }
 
@@ -464,20 +479,14 @@ impl Session {
         self.position = 0;
         self.resample_fallback = None;
 
+        // Se lee antes de abrir nada. En DSD no: recién el escalón dice si hay
+        // que leer bits o pasar por CRIBA.
         let mut first = Samples::new();
-        let empty = || DecodeError::Corrupt("no hay audio".into());
-        let read = match source.next_block() {
-            Ok(Some(block)) => {
-                first.set(&block);
-                Ok(())
-            }
-            Ok(None) => Err(empty()),
-            Err(e) => Err(e),
-        };
-        if let Err(e) = read {
+        let mut intent = source.intent();
+        let dsd = intent.dsd_rate.is_some();
+        if !dsd && let Err(e) = first_block(&mut source, &mut first) {
             return Err(self.fail(SessionError::Decode(e)));
         }
-        let intent = source.intent();
         let channels = intent.channels as usize;
         self.duration = source.total_frames();
 
@@ -488,6 +497,16 @@ impl Session {
             let Some(attempt) = self.engine.attempt().cloned() else {
                 return Err(self.fail(SessionError::NoRoute(verdict)));
             };
+            if dsd {
+                let ready = source
+                    .adopt(&attempt)
+                    .and_then(|()| first_block(&mut source, &mut first));
+                if let Err(e) = ready {
+                    return Err(self.fail(SessionError::Decode(e)));
+                }
+                intent = source.intent();
+                self.duration = source.total_frames();
+            }
             match Resampler::new(intent.file_rate, attempt.rate, channels, CHUNK) {
                 Ok(resampler) => break (attempt, resampler),
                 // Sin filtro ese escalón mentiría: se va por compartido, que
@@ -800,6 +819,16 @@ impl Session {
         self.resample_fallback
     }
 
+    /// El escalón en uso.
+    pub fn attempt(&self) -> Option<&Attempt> {
+        self.engine.attempt()
+    }
+
+    /// Cuadros por segundo de la posición y la duración del tema actual.
+    pub fn rate(&self) -> Option<u32> {
+        self.track.as_ref().map(|t| t.file_rate)
+    }
+
     /// El del motor. Hay que pedirlo cada segundo: alimenta al testigo.
     pub fn verdict(&mut self) -> PathVerdict {
         match &self.last_verdict {
@@ -911,6 +940,7 @@ mod session_tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::hal::RungId;
     use crate::hal::{
         DevicePath, FakeSink, PcmSink, Prepared, RateInterval, RateSet, Script, Target, Written,
     };
@@ -1000,6 +1030,8 @@ mod session_tests {
             formats: Caps::uniform(&[SampleFormat::S32Le], &RateSet::discrete(&[44_100, 48_000])),
             max_channels: 2,
             native_dsd: false,
+            native_rates: Vec::new(),
+            dop: None,
             degraded_dsd_rates: Vec::new(),
             momentary_available: true,
         }
@@ -1119,6 +1151,67 @@ mod session_tests {
 
     fn count(log: &Arc<Mutex<Vec<Op>>>, op: Op) -> usize {
         log.lock().unwrap().iter().filter(|&o| *o == op).count()
+    }
+
+    /// Un origen DSD falso: en CRIBA a 88,2k; en DoP a 176,4k.
+    struct Bits {
+        raw: bool,
+        left: usize,
+        words: Vec<i32>,
+    }
+
+    impl Source for Bits {
+        fn intent(&self) -> Intent {
+            Intent {
+                channels: 2,
+                file_rate: if self.raw { 176_400 } else { 88_200 },
+                dsd_rate: Some(2_822_400),
+                depth: SourceDepth::Float(32),
+                lossy: false,
+            }
+        }
+        fn total_frames(&self) -> Option<u64> {
+            Some(if self.raw { 1_000 } else { 500 })
+        }
+        fn next_block(&mut self) -> Result<Option<SourceBlock<'_>>, DecodeError> {
+            assert!(self.raw, "con DoP ganado no se pasa por CRIBA");
+            let frames = self.left.min(100);
+            self.left -= frames;
+            self.words = vec![7; frames * 2];
+            Ok((frames > 0).then_some(SourceBlock::S32(&self.words)))
+        }
+        fn seek(&mut self, frame: u64) -> Result<u64, DecodeError> {
+            self.left = 1_000 - frame as usize;
+            Ok(frame)
+        }
+        fn adopt(&mut self, attempt: &Attempt) -> Result<(), DecodeError> {
+            self.raw = attempt.rung == RungId::Dop;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_dsd_source_is_read_after_the_rung_is_known() {
+        let caps = Caps {
+            formats: Caps::uniform(&[SampleFormat::S32Le], &RateSet::discrete(&[176_400])),
+            dop: Some(Vec::new()),
+            ..caps()
+        };
+        let device = DevicePath("hw:CARD=Q1,DEV=0".into());
+        let sink = || Box::new(FakeSink::new(device.clone(), caps.clone(), Script::new()));
+        let mut session = Session::new(Engine::new(sink(), sink()));
+        let source = Bits { raw: false, left: 1_000, words: Vec::new() };
+        session.play_source(source, &caps, &opted()).unwrap();
+        assert_eq!(session.attempt().map(|a| a.rung), Some(RungId::Dop));
+        assert_eq!((session.rate(), session.duration()), (Some(176_400), Some(1_000)));
+        session.seek(600).unwrap();
+        assert_eq!(session.position(), 600);
+        let started = Instant::now();
+        while session.state() == State::Playing && started.elapsed().as_secs() < 5 {
+            session.step();
+        }
+        assert_eq!(session.state(), State::Ended);
+        assert_eq!((session.position(), session.stats().frames_written), (1_000, 400));
     }
 
     #[test]
