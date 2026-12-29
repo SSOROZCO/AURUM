@@ -131,6 +131,58 @@ fn compare(got: &[u8], expected: &[u8], width: usize) -> (usize, Option<usize>) 
     (mismatches, first)
 }
 
+/// Silencio DSD, ya en el orden de la salida. Medido en el Q1 Mark II. Los
+/// ceros no sirven: en DSD son fondo de escala negativo.
+pub const DSD_SILENCE: u8 = 0x55;
+
+/// Marcadores DoP: alternan por cuadro, el mismo en todos los canales.
+const DOP_MARKERS: [u8; 2] = [0x05, 0xFA];
+
+/// El byte `i` del canal llevado a MSB primero; pasado el final, silencio.
+fn dsd_byte(channel: &[u8], i: usize, msb_first: bool) -> u8 {
+    match channel.get(i) {
+        Some(&b) if msb_first => b,
+        Some(&b) => b.reverse_bits(),
+        None => DSD_SILENCE,
+    }
+}
+
+fn dsd_frames(channels: &[&[u8]], per_frame: usize) -> usize {
+    channels.iter().map(|c| c.len()).max().unwrap_or(0).div_ceil(per_frame)
+}
+
+/// Canales ya separados a `DSD_U32_BE` entrelazado: cuatro bytes por canal y
+/// cuadro, el más antiguo primero. El último cuadro se completa con silencio,
+/// así que a mitad de tema cada canal tiene que venir en múltiplos de 4.
+pub fn dsd_u32_be(channels: &[&[u8]], msb_first: bool) -> Vec<u8> {
+    let frames = dsd_frames(channels, 4);
+    let mut out = Vec::with_capacity(frames * channels.len() * 4);
+    for frame in 0..frames {
+        for channel in channels {
+            out.extend((0..4).map(|i| dsd_byte(channel, frame * 4 + i, msb_first)));
+        }
+    }
+    out
+}
+
+/// Canales ya separados a DoP en `S32_LE`: marcador en el byte alto, 16 bits
+/// DSD debajo (el más antiguo arriba) y el byte bajo en cero. `first_frame`
+/// es el número de cuadros ya emitidos, para que el marcador no se repita
+/// entre bloques. A mitad de tema cada canal tiene que venir en múltiplos de 2.
+pub fn dop_s32_le(channels: &[&[u8]], msb_first: bool, first_frame: u64) -> Vec<i32> {
+    let frames = dsd_frames(channels, 2);
+    let mut out = Vec::with_capacity(frames * channels.len());
+    for frame in 0..frames {
+        let marker = DOP_MARKERS[((first_frame + frame as u64) % 2) as usize];
+        for channel in channels {
+            let older = dsd_byte(channel, frame * 2, msb_first);
+            let newer = dsd_byte(channel, frame * 2 + 1, msb_first);
+            out.push(i32::from_be_bytes([marker, older, newer, 0]).to_le());
+        }
+    }
+    out
+}
+
 pub struct Packer {
     format: SampleFormat,
     depth: SourceDepth,
@@ -469,6 +521,77 @@ mod tests {
         assert_eq!(
             bytes(S24_3Le, 24, SourceBlock::F32(&floats)),
             bytes(S24_3Le, 24, SourceBlock::S24In32(&ints))
+        );
+    }
+
+    fn dop_bytes(words: &[i32]) -> Vec<u8> {
+        SampleBlock::S32(words).to_bytes()
+    }
+
+    #[test]
+    fn native_silence_stays_silence_from_an_msb_source() {
+        let s = [DSD_SILENCE; 8];
+        assert_eq!(dsd_u32_be(&[&s, &s], true), [0x55; 16]);
+        // De una fuente LSB el mismo byte es otro patrón en el tiempo.
+        assert_eq!(dsd_u32_be(&[&s, &s], false), [0xAA; 16]);
+    }
+
+    #[test]
+    fn native_keeps_channel_byte_and_bit_order() {
+        let l = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
+        let r = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18];
+        assert_eq!(
+            dsd_u32_be(&[&l, &r], true),
+            [1, 2, 3, 4, 0x11, 0x12, 0x13, 0x14, 5, 6, 7, 8, 0x15, 0x16, 0x17, 0x18]
+        );
+        // LSB primero: se dan vuelta los bits de cada byte, no los bytes.
+        assert_eq!(dsd_u32_be(&[&l[..4]], false), [0x80, 0x40, 0xC0, 0x20]);
+    }
+
+    #[test]
+    fn native_tail_is_filled_with_dsd_silence() {
+        assert_eq!(
+            dsd_u32_be(&[&[1, 2, 3, 4, 5], &[9]], true),
+            [1, 2, 3, 4, 9, 0x55, 0x55, 0x55, 5, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55]
+        );
+        // El relleno no se invierte aunque la fuente sea LSB.
+        assert_eq!(dsd_u32_be(&[&[0x01]], false), [0x80, 0x55, 0x55, 0x55]);
+        assert!(dsd_u32_be(&[&[], &[]], true).is_empty());
+    }
+
+    #[test]
+    fn dop_places_the_bits_under_alternating_markers() {
+        let l = [0x01, 0x02, 0x03, 0x04];
+        let r = [0x11, 0x12, 0x13, 0x14];
+        assert_eq!(
+            dop_bytes(&dop_s32_le(&[&l, &r], true, 0)),
+            [
+                0, 0x02, 0x01, 0x05, 0, 0x12, 0x11, 0x05,
+                0, 0x04, 0x03, 0xFA, 0, 0x14, 0x13, 0xFA,
+            ]
+        );
+    }
+
+    #[test]
+    fn dop_marker_phase_crosses_blocks() {
+        let data = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
+        let mut split = dop_s32_le(&[&data[..2]], false, 0);
+        split.extend(dop_s32_le(&[&data[2..]], false, 1));
+        assert_eq!(split, dop_s32_le(&[&data], false, 0));
+        assert_eq!(
+            dop_bytes(&split),
+            [0, 0x40, 0x80, 0x05, 0, 0x20, 0xC0, 0xFA, 0, 0x60, 0xA0, 0x05]
+        );
+    }
+
+    #[test]
+    fn dop_tail_is_filled_with_dsd_silence() {
+        assert_eq!(
+            dop_bytes(&dop_s32_le(&[&[1, 2, 3], &[]], true, 0)),
+            [
+                0, 2, 1, 0x05, 0, 0x55, 0x55, 0x05,
+                0, 0x55, 3, 0xFA, 0, 0x55, 0x55, 0xFA,
+            ]
         );
     }
 

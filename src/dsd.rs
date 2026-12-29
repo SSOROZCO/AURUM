@@ -13,6 +13,9 @@ pub struct DsdInfo {
     pub out_sample_rate: usize,
     pub data_offset: u64,
     pub is_dff: bool,
+    /// Si en cada byte el bit más antiguo es el más significativo. DFF
+    /// siempre; DSF lo declara en la cabecera.
+    pub msb_first: bool,
 }
 
 pub fn parse_dsd_header(path: &Path) -> std::io::Result<DsdInfo> {
@@ -27,6 +30,14 @@ pub fn parse_dsd_header(path: &Path) -> std::io::Result<DsdInfo> {
     }
     let channels = u32::from_le_bytes(hdr[52..56].try_into().unwrap()) as usize;
     let sr = u32::from_le_bytes(hdr[56..60].try_into().unwrap()) as usize;
+    // Bits por muestra del chunk `fmt `: 1 es LSB primero, 8 es MSB primero.
+    let msb_first = match u32::from_le_bytes(hdr[60..64].try_into().unwrap()) {
+        1 => false,
+        8 => true,
+        _ => {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "DSF con orden de bits desconocido"));
+        }
+    };
     let sample_count = u64::from_le_bytes(hdr[64..72].try_into().unwrap());
     let block = u32::from_le_bytes(hdr[72..76].try_into().unwrap()) as usize;
     Ok(DsdInfo {
@@ -38,6 +49,7 @@ pub fn parse_dsd_header(path: &Path) -> std::io::Result<DsdInfo> {
         out_sample_rate: 48000, // AURUM: DSD sale a 48kHz para el Player, nunca a 176.4kHz
         data_offset: 92,
         is_dff: false,
+        msb_first,
     })
 }
 
@@ -102,12 +114,56 @@ fn parse_dff_header(f: &mut File) -> std::io::Result<DsdInfo> {
         out_sample_rate: 48000,
         data_offset,
         is_dff: true,
+        msb_first: true,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(tag: &str, bytes: &[u8]) -> std::io::Result<DsdInfo> {
+        let path = std::env::temp_dir().join(format!("aurum-bits-{}-{tag}", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let info = parse_dsd_header(&path);
+        std::fs::remove_file(&path).unwrap();
+        info
+    }
+
+    fn dsf(bits: u32) -> Vec<u8> {
+        let mut h = vec![0u8; 92];
+        h[0..4].copy_from_slice(b"DSD ");
+        h[52..56].copy_from_slice(&2u32.to_le_bytes());
+        h[56..60].copy_from_slice(&2_822_400u32.to_le_bytes());
+        h[60..64].copy_from_slice(&bits.to_le_bytes());
+        h[72..76].copy_from_slice(&4096u32.to_le_bytes());
+        h
+    }
+
+    #[test]
+    fn dsf_declares_its_bit_order() {
+        assert!(!parse("lsb.dsf", &dsf(1)).unwrap().msb_first);
+        assert!(parse("msb.dsf", &dsf(8)).unwrap().msb_first);
+        assert!(parse("raro.dsf", &dsf(0)).is_err());
+    }
+
+    #[test]
+    fn dff_is_msb_first() {
+        fn chunk(id: &[u8], body: &[u8]) -> Vec<u8> {
+            let mut c = id.to_vec();
+            c.extend((body.len() as u64).to_be_bytes());
+            c.extend(body);
+            c
+        }
+        let mut prop = b"SND ".to_vec();
+        prop.extend(chunk(b"FS  ", &2_822_400u32.to_be_bytes()));
+        prop.extend(chunk(b"CHNL", &2u16.to_be_bytes()));
+        let mut file = chunk(b"FRM8", b"DSD ");
+        file.extend(chunk(b"PROP", &prop));
+        file.extend(chunk(b"DSD ", &[0x55; 64]));
+        assert!(parse("x.dff", &file).unwrap().msb_first);
+    }
+
     #[test]
     fn parse_duran_dsd128() {
         let p = std::env::var("DSF_TEST").unwrap_or_else(|_| "/tmp/no-existe.dsf".to_string());
@@ -168,7 +224,7 @@ impl DsdStream {
         let total_samples = (info.duration_secs * info.out_sample_rate as f64) as usize * 2;
         let fade_in = info.out_sample_rate as usize * 30 / 1000;
         let fade_out = info.out_sample_rate as usize * 50 / 1000;
-        let proto = if hi { Criba::new_hi(info.sample_rate, info.is_dff) } else { Criba::new(info.sample_rate, info.is_dff) };
+        let proto = if hi { Criba::new_hi(info.sample_rate, info.msb_first) } else { Criba::new(info.sample_rate, info.msb_first) };
         // DSF: forzar lectura del primer bloque (nada de ceros iniciales)
         let block_pos = if info.is_dff { 0 } else { info.block_size };
         Ok(Self {
