@@ -105,6 +105,8 @@ pub struct Engine {
     active: Option<Active>,
     failures: Vec<Failure>,
     clock: Clock,
+    /// Otro tiene `hw:` y no se buscó otra ruta.
+    busy: bool,
 }
 
 /// Rampa del mismo tipo de bloque que va a entregar una fuente así.
@@ -147,6 +149,7 @@ impl Engine {
             active: None,
             failures: Vec::new(),
             clock: Box::new(Instant::now),
+            busy: false,
         }
     }
 
@@ -161,6 +164,12 @@ impl Engine {
         self.active.as_ref().map(|a| &a.attempt)
     }
 
+    /// La última apertura de `hw:` dio `EBUSY`: no hay ruta y quien llama
+    /// decide cuándo reintentar.
+    pub fn dac_busy(&self) -> bool {
+        self.busy
+    }
+
     /// La ruta viva se armó sin `prepare`.
     pub fn reused(&self) -> bool {
         self.active.as_ref().is_some_and(|a| a.reused)
@@ -171,6 +180,7 @@ impl Engine {
     /// encolado del tema anterior se descarta. Historial y cortes empiezan de
     /// cero en los dos caminos.
     pub fn play(&mut self, intent: &Intent, caps: &Caps, policy: &Policy) -> PathVerdict {
+        self.busy = false;
         let attempts = ladder(intent, caps, policy, self.exclusive.device());
         let mut reuse_failed = None;
         if let (Some(first), Some(live)) = (attempts.first(), &self.active)
@@ -215,7 +225,15 @@ impl Engine {
                     });
                     break;
                 }
-                Err(error) => self.failures.extend(error.to_failure()),
+                Err(error) => {
+                    self.failures.extend(error.to_failure());
+                    // Un escalón exclusivo solo existe con opt-in. Con el DAC
+                    // tomado no se baja a compartido a escondidas.
+                    if matches!(attempt.target, Target::Exclusive(_)) && error.busy_elsewhere() {
+                        self.busy = true;
+                        break;
+                    }
+                }
             }
         }
         self.verdict()
@@ -425,7 +443,10 @@ impl Engine {
                 active.prepared = prepared;
                 Ok(Flushed::Reopened(cause))
             }
-            Err(error) => Err(self.end_route(error)),
+            Err(error) => {
+                self.busy = !server && error.busy_elsewhere();
+                Err(self.end_route(error))
+            }
         }
     }
 
@@ -620,6 +641,56 @@ mod tests {
 
     fn rung(r: &Rig) -> Option<RungId> {
         r.engine.attempt().map(|a| a.rung)
+    }
+
+    fn ebusy() -> Fault {
+        Fault::Fail(SinkError::with_errno(SinkErrorKind::Busy, 16))
+    }
+
+    #[test]
+    fn a_dac_taken_by_another_stops_the_ladder() {
+        let script = Script::new().push(RungId::Exact, Point::Open, ebusy());
+        let mut r = rig(script, Script::new());
+        let v = play(&mut r, 24);
+        assert!(r.engine.dac_busy());
+        assert_eq!(rung(&r), None);
+        assert!(r.server_log.lock().unwrap().is_empty());
+        assert!(!r.engine.holds_exclusive());
+        assert!(v.reasons().contains(&Reason::DeviceBusy));
+        // El reintento entra cuando el otro suelta.
+        assert!(play(&mut r, 24).is_bit_perfect());
+        assert!(!r.engine.dac_busy());
+    }
+
+    #[test]
+    fn everything_else_still_falls_to_shared() {
+        for kind in [SinkErrorKind::Gone, SinkErrorKind::RateRejected, SinkErrorKind::Busy] {
+            let script = Script::new().push(RungId::Exact, Point::Open, fail(kind));
+            let mut r = rig(script, Script::new());
+            play(&mut r, 24);
+            assert_eq!(rung(&r), Some(RungId::Shared), "{kind:?}");
+            assert!(!r.engine.dac_busy());
+        }
+        // Sin opt-in `hw:` ni se intenta.
+        let script = Script::new().push(RungId::Exact, Point::Open, ebusy());
+        let mut r = rig(script, Script::new());
+        r.engine.play(&intent(24), &FakeCaps::q1(true), &Policy::default());
+        assert_eq!(rung(&r), Some(RungId::Shared));
+        assert!(!r.engine.dac_busy());
+    }
+
+    #[test]
+    fn a_dac_taken_while_reopening_is_also_flagged() {
+        let error = SinkError::new(SinkErrorKind::OpenFailed);
+        let script = Script::new()
+            .push(RungId::Exact, Point::Open, Fault::Pass)
+            .push(RungId::Exact, Point::Open, ebusy())
+            .push(RungId::Exact, Point::Flush, Fault::Fail(error));
+        let mut r = rig(script, Script::new());
+        play(&mut r, 24);
+        assert!(r.engine.flush().is_err());
+        assert!(r.engine.dac_busy());
+        assert_eq!(rung(&r), None);
     }
 
     #[test]

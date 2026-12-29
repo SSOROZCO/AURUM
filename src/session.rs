@@ -768,6 +768,10 @@ impl Session {
         self.state
     }
 
+    pub fn dac_busy(&self) -> bool {
+        self.engine.dac_busy()
+    }
+
     pub fn holds_exclusive(&self) -> bool {
         self.engine.holds_exclusive()
     }

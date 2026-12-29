@@ -30,6 +30,8 @@ pub enum Panel {
     /// Pedido y todavía sin evidencia.
     Measuring,
     Released,
+    /// Otro tiene el DAC; el tema espera.
+    Busy,
     Report(Report),
 }
 
@@ -78,6 +80,13 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
             return View {
                 level: RELEASED,
                 headline: i18n::texts(lang).released_kept.to_string(),
+                detail: String::new(),
+            };
+        }
+        Panel::Busy => {
+            return View {
+                level: AMBER,
+                headline: i18n::texts(lang).dac_busy.to_string(),
                 detail: String::new(),
             };
         }
@@ -189,6 +198,17 @@ mod tests {
         assert_eq!(choose(false, true, false, Some(&report)), Panel::Measuring);
         assert_eq!(choose(false, false, false, None), Panel::Hidden);
         assert_eq!(view(&Panel::Hidden, i18n::Lang::EnGb), View::default());
+    }
+
+    #[test]
+    fn a_busy_dac_is_said_in_both_languages() {
+        let en = view(&Panel::Busy, i18n::Lang::EnGb);
+        assert_eq!(
+            (en.level, en.headline.as_str()),
+            (AMBER, "DAC busy: another application is using it")
+        );
+        let es = view(&Panel::Busy, i18n::Lang::EsRp);
+        assert_eq!(es.headline, "DAC ocupado por otra aplicación");
     }
 
     #[test]

@@ -278,6 +278,13 @@ impl SinkError {
         }
     }
 
+    /// El kernel dijo `EBUSY`: otro tiene el PCM. Un `Busy` sin errno es
+    /// nuestro (el cierre anterior pendiente) y no cuenta.
+    pub fn busy_elsewhere(&self) -> bool {
+        const EBUSY: i32 = 16;
+        self.kind == SinkErrorKind::Busy && self.errno == Some(EBUSY)
+    }
+
     /// El fallo para el historial. `Xrun` no es un evento: se mide por contador.
     pub fn to_failure(self) -> Option<Failure> {
         let reason = match self.kind {
@@ -740,6 +747,13 @@ mod tests {
     }
 
     const BLOCK: SampleBlock<'static> = SampleBlock::S32(&[1, 2, 3, 4]);
+
+    #[test]
+    fn only_the_kernel_ebusy_means_someone_else() {
+        assert!(SinkError::with_errno(SinkErrorKind::Busy, 16).busy_elsewhere());
+        assert!(!SinkError::new(SinkErrorKind::Busy).busy_elsewhere());
+        assert!(!SinkError::with_errno(SinkErrorKind::OpenFailed, 16).busy_elsewhere());
+    }
 
     #[test]
     fn fails_twice_and_opens_on_the_third() {

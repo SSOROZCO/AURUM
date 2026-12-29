@@ -49,6 +49,8 @@ struct Status {
 struct Published {
     seq: u64,
     report: Option<Report>,
+    /// El tema espera porque otro tiene el DAC.
+    busy: bool,
 }
 
 /// Mientras el hilo no atendió lo último, vale lo que se le pidió.
@@ -246,9 +248,13 @@ impl Remote {
             return Panel::Released;
         }
         let published = self.published.lock().unwrap_or_else(PoisonError::into_inner);
+        let stale = published.seq < self.fresh.get();
+        if published.busy && !stale && self.armed.borrow().is_none() {
+            return Panel::Busy;
+        }
         panel::choose(
             self.armed.borrow().is_some(),
-            published.seq < self.fresh.get(),
+            stale,
             self.stopping.get(),
             published.report.as_ref(),
         )
@@ -540,6 +546,10 @@ mod linux {
         fault: Option<Fault>,
         /// Hay que publicar la lista.
         relist: bool,
+        /// El último tema que se cargó.
+        playing: PathBuf,
+        /// Tema y segundos que esperan a que el otro suelte el DAC.
+        busy: Option<(PathBuf, f64)>,
         /// Del dispositivo con que se armó el tema.
         device_name: Option<String>,
         reconfirm: bool,
@@ -612,6 +622,14 @@ mod linux {
             self.session = None;
             self.report = None;
             self.ended = None;
+            self.busy = None;
+        }
+
+        /// Sin ruta y sin reintentos: el tema queda en pausa hasta `play`.
+        fn hold_busy(&mut self, at: f64) {
+            self.release();
+            eprintln!("motor: DAC ocupado; en pausa a los {at:.1} s");
+            self.busy = Some((self.playing.clone(), at));
         }
 
         fn set_exclusive(&mut self, choice: &Choice, on: bool) {
@@ -645,6 +663,8 @@ mod linux {
         }
 
         fn load(&mut self, path: &Path, at: f64) {
+            self.busy = None;
+            self.playing = path.to_path_buf();
             if self.registry.cards_changed() || self.session.is_none() {
                 self.registry.refresh();
             }
@@ -741,17 +761,27 @@ mod linux {
             };
             if let Err(e) = played {
                 eprintln!("motor: no suena {}: {e:?}", path.display());
+                if session.dac_busy() {
+                    self.hold_busy(at);
+                }
             } else if at > 0.0 {
                 self.seek(at);
             }
         }
 
         fn seek(&mut self, seconds: f64) {
+            if let Some((_, at)) = &mut self.busy {
+                *at = seconds;
+                return;
+            }
             let Some((_, _, session)) = &mut self.session else { return };
             let frame = (seconds * f64::from(self.rate)) as u64;
             let frame = session.duration().map_or(frame, |total| frame.min(total));
             if let Err(e) = session.seek(frame) {
                 eprintln!("motor: no se pudo saltar: {e:?}");
+                if session.dac_busy() {
+                    self.hold_busy(seconds);
+                }
             }
         }
 
@@ -791,7 +821,10 @@ mod linux {
                     }
                 }
                 Cmd::Resume => {
-                    if let Some((_, _, session)) = &mut self.session {
+                    // Con el DAC ocupado, `play` es volver a intentar.
+                    if let Some((path, at)) = self.busy.take() {
+                        self.load(&path, at);
+                    } else if let Some((_, _, session)) = &mut self.session {
                         match session.resume() {
                             Ok(()) => eprintln!("motor: sigue"),
                             Err(e) => eprintln!("motor: no se pudo seguir: {e:?}"),
@@ -835,6 +868,7 @@ mod linux {
                 }
                 Cmd::Stop => {
                     self.ended = None;
+                    self.busy = None;
                     if let Some((_, _, session)) = &mut self.session {
                         session.stop();
                     }
@@ -904,7 +938,15 @@ mod linux {
                     position: session.position() as f64 / f64::from(self.rate.max(1)),
                     exclusive: session.holds_exclusive(),
                 },
-                None => Status { seq, ..Status::default() },
+                None => match &self.busy {
+                    Some((_, at)) => Status {
+                        seq,
+                        state: State::Paused,
+                        position: *at,
+                        exclusive: false,
+                    },
+                    None => Status { seq, ..Status::default() },
+                },
             }
         }
     }
@@ -934,6 +976,8 @@ mod linux {
             wanted: None,
             fault: None,
             relist: false,
+            playing: PathBuf::new(),
+            busy: None,
             device_name: None,
             reconfirm: false,
         };
@@ -972,6 +1016,7 @@ mod linux {
             *shared.lock().unwrap_or_else(PoisonError::into_inner) = status;
             let mut published = screen.lock().unwrap_or_else(PoisonError::into_inner);
             published.seq = seq;
+            published.busy = worker.busy.is_some();
             if published.report != worker.report {
                 published.report.clone_from(&worker.report);
             }
@@ -1009,9 +1054,30 @@ mod linux {
                 wanted: None,
                 fault: None,
                 relist: false,
+                playing: PathBuf::new(),
+                busy: None,
                 device_name: None,
                 reconfirm: false,
             }
+        }
+
+        #[test]
+        fn a_busy_track_waits_paused_until_released_or_stopped() {
+            let mut worker = worker("busy");
+            worker.playing = PathBuf::from("a.flac");
+            worker.hold_busy(42.0);
+            let status = worker.status(1);
+            assert!(status.state == State::Paused && !status.exclusive);
+            assert_eq!(status.position, 42.0);
+            worker.handle(Cmd::Pause);
+            worker.handle(Cmd::Seek(7.0));
+            assert_eq!(worker.busy, Some((PathBuf::from("a.flac"), 7.0)));
+            // Lo que manda apagar el exclusivo.
+            worker.release();
+            assert!(worker.status(2).state == State::Idle);
+            worker.hold_busy(1.0);
+            worker.handle(Cmd::Stop);
+            assert_eq!(worker.busy, None);
         }
 
         #[test]
@@ -1131,5 +1197,20 @@ mod tests {
             }
             assert_ne!(remote.panel(), Panel::Released);
         }
+    }
+
+    #[test]
+    fn a_busy_dac_is_shown_and_play_only_retries() {
+        let (remote, orders) = remote("a.flac", 42.0);
+        remote.published.lock().unwrap().busy = true;
+        assert_eq!(remote.panel(), Panel::Busy);
+        remote.play();
+        assert!(matches!(orders.try_recv(), Ok((1, Cmd::Resume))));
+        // Hasta que el hilo conteste el aviso sigue.
+        assert_eq!(remote.panel(), Panel::Busy);
+        remote.load(Path::new("b.flac"));
+        assert_ne!(remote.panel(), Panel::Busy);
+        remote.stop();
+        assert_ne!(remote.panel(), Panel::Busy);
     }
 }
