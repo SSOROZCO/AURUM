@@ -136,7 +136,9 @@ export component IconButton inherits Rectangle {
 export component VolumeControl inherits Rectangle {
     in-out property <float> volume: 1.0;
     in-out property <bool> muted: false;
+    in property <bool> locked;
     callback changed(float);
+    opacity: root.locked ? 0.4 : 1.0;
 
     // Muted shows an empty slider so the control never lies.
     property <float> display-volume: root.muted ? 0.0 : root.volume;
@@ -188,6 +190,7 @@ export component VolumeControl inherits Rectangle {
         }
 
         icon-ta := TouchArea {
+            enabled: !root.locked;
             mouse-cursor: pointer;
             clicked => {
                 root.muted = !root.muted;
@@ -226,6 +229,7 @@ export component VolumeControl inherits Rectangle {
     slider-ta := TouchArea {
         x: root.track-left;
         width: root.track-width;
+        enabled: !root.locked;
         mouse-cursor: pointer;
 
         moved => {

@@ -15,7 +15,7 @@ use crate::hal::{
     Attempt, Caps, Intent, PcmSink, Policy, Prepared, RungId, ServerEvidence, SinkError,
     SinkErrorKind, Target, Written,
 };
-use crate::ladder::ladder;
+use crate::ladder::{ladder, dop_unconfirmed};
 use crate::packer::{Packer, SampleBlock, SourceBlock, ramp};
 use crate::verdict::{
     DsdOutput, Facts, Failure, PathVerdict, Reason, SourceDepth, assess, assess_exhausted,
@@ -82,6 +82,7 @@ struct Active {
     clipped: u64,
     /// El tema se puso sobre el PCM que ya estaba abierto.
     reused: bool,
+    dop_unconfirmed: bool,
 }
 
 /// Lo que decide si el PCM abierto sirve: destino (dispositivo), tasa, formato
@@ -235,6 +236,7 @@ impl Engine {
                         xrun_base: 0,
                         clipped: 0,
                         reused: false,
+                        dop_unconfirmed: dop_unconfirmed(intent, caps, policy),
                     });
                     break;
                 }
@@ -289,6 +291,7 @@ impl Engine {
             xrun_base: sink.xruns(),
             clipped: 0,
             reused: true,
+            dop_unconfirmed: dop_unconfirmed(intent, caps, policy),
         });
         Ok(())
     }
@@ -352,6 +355,7 @@ impl Engine {
             dsd_source: dsd,
             dsd_output,
             native_dsd_available: active.native_dsd,
+            dop_unconfirmed: active.dop_unconfirmed,
             software_volume_db: dsp.volume_db,
             replay_gain: dsp.replay_gain,
             replay_gain_db: dsp.replay_gain_db,
@@ -535,6 +539,8 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::verdict::DsdOutput;
+    use crate::hal::DopRates;
     use crate::hal::{
         DevicePath, FakeCaps, FakeSink, Fault, Point, RateSet, RungId, Script,
     };
@@ -1004,7 +1010,7 @@ mod tests {
         Caps {
             native_dsd: true,
             native_rates: vec![88_200],
-            dop: Some(Vec::new()),
+            dop: DopRates { confirmed: vec![2_822_400], rejected: Vec::new() },
             ..FakeCaps::q1(true)
         }
     }
@@ -1096,7 +1102,9 @@ mod tests {
             dsd_rate: Some(2_822_400),
             ..intent(1)
         };
-        let v = r.engine.play(&dsd, &FakeCaps::q1(true), &opted());
+        // Un DAC sin DSD nativo.
+        let caps = Caps { native_rates: Vec::new(), ..FakeCaps::q1(true) };
+        let v = r.engine.play(&dsd, &caps, &opted());
         assert_eq!(rung(&r), Some(RungId::Shared));
         r.engine.write(&SourceBlock::F32(&[0.0, 0.0])).unwrap();
         for v in [v, r.engine.verdict()] {
@@ -1475,5 +1483,26 @@ mod tests {
             assert_eq!(r.exclusive_log.lock().unwrap().len(), 2, "{point:?}");
             assert!(r.server_log.lock().unwrap().is_empty(), "{point:?}");
         }
+    }
+
+    #[test]
+    fn unconfirmed_dop_plays_criba_and_says_so_and_confirmed_dop_can_be_green() {
+        let without_native =
+            |dop| Caps { native_dsd: false, native_rates: Vec::new(), dop, ..dsd_caps() };
+        let mut r = dsd_rig(Script::new());
+        let v = r.engine.play(&dsd_intent(), &without_native(DopRates::default()), &opted());
+        assert_eq!(rung(&r), Some(RungId::Shared));
+        assert_eq!(v.dsd_path(), DsdOutput::Pcm);
+        assert!(v.reasons().contains(&Reason::DopUnconfirmed));
+        // Con volumen iba por CRIBA igual: no se avisa.
+        r.engine.set_volume(-6.0);
+        assert!(!r.engine.verdict().reasons().contains(&Reason::DopUnconfirmed));
+        assert!(r.exclusive_log.lock().unwrap().is_empty());
+
+        let confirmed = DopRates { confirmed: vec![2_822_400], rejected: Vec::new() };
+        let v = r.engine.play(&dsd_intent(), &without_native(confirmed), &opted());
+        assert_eq!(rung(&r), Some(RungId::Dop));
+        assert_eq!(v.dsd_path(), DsdOutput::Dop);
+        assert!(v.is_bit_perfect(), "{v:?}");
     }
 }

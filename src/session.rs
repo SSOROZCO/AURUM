@@ -32,7 +32,7 @@ use crate::hal::{Attempt, Caps, Intent, Policy, SinkError};
 use crate::packer::SourceBlock;
 use crate::resample::{ResampleError, Resampler};
 use crate::ring::{Consumer, Producer, RingError, SampleKind, Status, ring};
-use crate::verdict::{Lang, PathVerdict};
+use crate::verdict::{Lang, PathVerdict, assess_exhausted};
 
 /// Cuadros por vuelta de la bomba. Acota cuánto bloquea una escritura.
 pub const CHUNK: usize = 1024;
@@ -692,7 +692,10 @@ impl Session {
 
     /// Suelta todo y deja el motivo a la vista.
     fn fail(&mut self, error: SessionError) -> SessionError {
-        self.track = None;
+        // Se guarda dónde quedó, para volver a intentar.
+        if let Some(track) = self.track.take() {
+            self.position = track.position(0);
+        }
         // Con la ruta viva, su veredicto puede ser verde y ya no suena nada:
         // se suelta primero. Sin ruta, el motor todavía tiene el motivo.
         if self.engine.attempt().is_some() {
@@ -700,6 +703,11 @@ impl Session {
         }
         self.last_verdict = Some(match &error {
             SessionError::NoRoute(verdict) => verdict.clone(),
+            // Detener el motor olvida los fallos: el motivo sale del error.
+            SessionError::Sink(cause) => match cause.clone().to_failure() {
+                Some(failure) => assess_exhausted(&[failure]),
+                None => self.engine.verdict(),
+            },
             _ => self.engine.verdict(),
         });
         self.engine.stop();
@@ -942,7 +950,8 @@ mod session_tests {
     use super::*;
     use crate::hal::RungId;
     use crate::hal::{
-        DevicePath, FakeSink, PcmSink, Prepared, RateInterval, RateSet, Script, Target, Written,
+        DevicePath, FakeSink, Fault, PcmSink, Point, Prepared, RateInterval, RateSet, Script,
+        SinkErrorKind, Target, Written,
     };
     use crate::packer::SampleBlock;
     use crate::probe::SampleFormat;
@@ -1031,7 +1040,7 @@ mod session_tests {
             max_channels: 2,
             native_dsd: false,
             native_rates: Vec::new(),
-            dop: None,
+            dop: Default::default(),
             degraded_dsd_rates: Vec::new(),
             momentary_available: true,
         }
@@ -1194,7 +1203,7 @@ mod session_tests {
     fn a_dsd_source_is_read_after_the_rung_is_known() {
         let caps = Caps {
             formats: Caps::uniform(&[SampleFormat::S32Le], &RateSet::discrete(&[176_400])),
-            dop: Some(Vec::new()),
+            dop: crate::hal::DopRates { confirmed: vec![2_822_400], rejected: Vec::new() },
             ..caps()
         };
         let device = DevicePath("hw:CARD=Q1,DEV=0".into());
@@ -1411,6 +1420,23 @@ mod session_tests {
         r.session.seek(150_000).unwrap();
         run_until(&mut r.session, |s| s.state() == State::Ended);
         assert_eq!(after_flush(&r.exclusive), (50_000, false));
+    }
+
+    #[test]
+    fn a_write_failure_keeps_its_reason_on_screen() {
+        let device = DevicePath("hw:CARD=Q1,DEV=0".into());
+        let script = Script::new().push(
+            RungId::Exact,
+            Point::WriteAfter,
+            Fault::Fail(SinkError::new(SinkErrorKind::OpenFailed)),
+        );
+        let sink = |script| Box::new(FakeSink::new(device.clone(), caps(), script));
+        let mut session = Session::new(Engine::new(sink(script), sink(Script::new())));
+        session.play_source(ramp_source(44_100, 10_000), &caps(), &opted()).unwrap();
+        run_until(&mut session, |s| s.state() == State::Failed);
+        let verdict = session.verdict();
+        assert_eq!(verdict.severity(), Severity::Degraded);
+        assert!(verdict.reasons().contains(&Reason::DeviceOpenFailed), "{verdict:?}");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use rodio::Source;
-use crate::panel;
+use crate::panel::{self, Panel};
 use crate::db::{PlayerState, TrackDatabase};
 use crate::i18n::{self, Lang};
 use crate::library::LibraryController;
@@ -98,7 +98,7 @@ pub struct App {
     // Evita abrir dos diálogos de raíz a la vez.
     picking_root: Cell<bool>,
     // Último veredicto puesto en pantalla y si decía "dispositivo tomado".
-    last_panel: RefCell<(panel::View, Held, bool)>,
+    last_panel: RefCell<(panel::View, Held, bool, bool)>,
     // Lo que muestra el selector: el clic se resuelve contra esta misma lista.
     shown_devices: RefCell<(selector::View, Devices)>,
     // La elección no se pudo guardar: se muestra hasta que se guarde o se
@@ -298,6 +298,12 @@ impl App {
         let meta = self.db.get_track_meta(path_str).ok().flatten();
         let (format, rate, channels) = tech_labels(path_str, meta.as_ref(), self.lang());
         np.set_format_text(SharedString::from(format));
+        // DSD con motor nuevo: sin tasa hasta saber por dónde va.
+        let rate = if self.sink.engine().is_some() && is_dsd(path_str) {
+            String::new()
+        } else {
+            rate
+        };
         np.set_sample_rate_text(SharedString::from(rate));
         np.set_channels_text(SharedString::from(channels));
         np.set_year_text(self.year_text(path_str));
@@ -613,14 +619,32 @@ impl App {
     }
 
     /// Execute deferred scroll-to-track once layout is ready after startup.
+    /// Con el motor nuevo, la etiqueta de un tema DSD la dicta el camino que
+    /// informa el motor. Va aparte de la memoria de `poll_verdict` porque
+    /// `show_track` la vacía sin que el panel cambie.
+    fn sync_dsd_rate(&self, panel: &Panel) {
+        if self.sink.engine().is_none() || !is_dsd(&self.now_playing_path()) {
+            return;
+        }
+        let window = self.window();
+        let np = window.global::<NowPlaying>();
+        let label = panel::rate_label(panel);
+        if np.get_sample_rate_text().as_str() != label {
+            np.set_sample_rate_text(label.into());
+        }
+    }
+
     /// Lleva el veredicto a la pantalla, en el idioma vigente.
     fn poll_verdict(&self) {
         let window = self.window();
         let lang = Lang::from_u8(window.global::<I18n>().get_lang() as u8);
+        let panel = self.sink.panel();
+        self.sync_dsd_rate(&panel);
         let now = (
-            panel::view(&self.sink.panel(), lang),
+            panel::view(&panel, lang),
             self.sink.held(),
             self.sink.holds_exclusive(),
+            self.sink.volume_locked(),
         );
         if *self.last_panel.borrow() == now {
             return;
@@ -632,6 +656,7 @@ impl App {
         np.set_device_held(now.1 != Held::No);
         np.set_stream_only(now.1 == Held::Stream);
         np.set_exclusive_held(now.2);
+        window.global::<PlayState>().set_volume_locked(now.3);
         *self.last_panel.borrow_mut() = now;
     }
 
@@ -1310,4 +1335,10 @@ impl App {
 
         *self.main_timer.borrow_mut() = Some(timer);
     }
+}
+
+fn is_dsd(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("dsf") || e.eq_ignore_ascii_case("dff"))
 }

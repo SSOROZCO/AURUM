@@ -3,7 +3,10 @@
 //! hay un único nodo que dice ser de ese PCM, o no hay nombre.
 #![allow(dead_code)]
 
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::channel;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -98,11 +101,34 @@ pub trait DumpSource: Send {
 
 pub struct PwDump;
 
+/// Con PipeWire trabado `pw-dump` no vuelve, y lo llama el hilo de audio.
+const DUMP_LIMIT: Duration = Duration::from_secs(3);
+
+/// Como `Command::output`, pero si no termina en `limit` se lo mata.
+fn output_within(mut command: Command, limit: Duration) -> std::io::Result<Output> {
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut pipe = child.stdout.take();
+    // La salida se lee aparte: si llena el tubo, el hijo no terminaría nunca.
+    let (send, receive) = channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let read = pipe.as_mut().map_or(Ok(0), |p| p.read_to_end(&mut out));
+        let _ = send.send(read.map(|_| out));
+    });
+    match receive.recv_timeout(limit) {
+        Ok(stdout) => Ok(Output { status: child.wait()?, stdout: stdout?, stderr: Vec::new() }),
+        Err(_) => {
+            child.kill()?;
+            child.wait()?;
+            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "no contestó a tiempo"))
+        }
+    }
+}
+
 impl DumpSource for PwDump {
     /// Bloquea hasta que `pw-dump` termina: no llamar desde el hilo de la UI.
     fn dump(&self) -> Result<String, String> {
-        let out = Command::new("pw-dump")
-            .output()
+        let out = output_within(Command::new("pw-dump"), DUMP_LIMIT)
             .map_err(|e| format!("pw-dump: {e}"))?;
         if !out.status.success() {
             return Err(format!("pw-dump: {}", out.status));
@@ -145,6 +171,16 @@ pub(crate) mod tests {
 
     fn lookup(json: &str, card: u32) -> NodeLookup {
         resolve(&parse_dump(json).unwrap(), card, 0)
+    }
+
+    #[test]
+    fn a_dump_that_never_ends_is_killed() {
+        let mut sleep = Command::new("sleep");
+        sleep.arg("30");
+        let started = std::time::Instant::now();
+        let err = output_within(sleep, Duration::from_millis(100)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use crate::hal::{Caps, DevicePath, FormatRates, RateInterval, RateSet};
+use crate::hal::{DopRates, Caps, DevicePath, FormatRates, RateInterval, RateSet};
 use crate::probe::{Altset, Device, SampleFormat, scan};
 use crate::profile::{DeviceIdent, DeviceKey, DeviceProfile, RateVerdict, Serial};
 
@@ -43,10 +43,15 @@ impl OutputDevice {
         // ni nativo ni DoP.
         if self.ident.usbid.is_none() || matches!(self.ident.serial, Serial::Unreadable(_)) {
             caps.native_rates.clear();
-            caps.dop = None;
+            caps.dop = DopRates::default();
         }
         Some(caps)
     }
+}
+
+/// Las tasas DSD del perfil cuyo veredicto de DoP cumple `keep`.
+fn dop_rates(profile: &DeviceProfile, keep: impl Fn(RateVerdict) -> bool) -> Vec<u32> {
+    profile.dop.iter().filter(|&(_, &v)| keep(v)).map(|(&rate, _)| rate).collect()
 }
 
 /// `cardN/usbid`, por ejemplo `2972:0035`. Cualquier otra cosa no sirve.
@@ -178,14 +183,12 @@ pub fn caps(descriptors: &Device, profile: &DeviceProfile) -> Option<Caps> {
         formats,
         max_channels,
         native_rates,
-        dop: Some(
-            profile
-                .dop
-                .iter()
-                .filter(|(_, v)| !v.allows_native())
-                .map(|(&rate, _)| rate)
-                .collect(),
-        ),
+        dop: DopRates {
+            confirmed: dop_rates(profile, |v| v == RateVerdict::Clean),
+            rejected: dop_rates(profile, |v| {
+                matches!(v, RateVerdict::Degraded | RateVerdict::Unsupported)
+            }),
+        },
         // Sin `usbid` o con la serie ilegible, `OutputDevice::caps` quita las
         // tasas DSD: la clave no tiene las medidas y una `Degraded` se vería
         // como `Untested`.
@@ -393,10 +396,10 @@ Capture:
         device.ident.serial = Serial::Usable("UNIDAD1".into());
         let known = device.caps(&blank).unwrap();
         // Los ocho canales del altset de prueba alcanzan para estéreo.
-        assert_eq!((known.native_rates, known.dop), (vec![352_800], Some(Vec::new())));
+        assert_eq!((known.native_rates, known.dop), (vec![352_800], DopRates::default()));
         device.ident.usbid = None;
         let unknown = device.caps(&blank).unwrap();
-        assert_eq!((unknown.native_rates, unknown.dop), (Vec::new(), None));
+        assert_eq!((unknown.native_rates, unknown.dop), (Vec::new(), DopRates::default()));
     }
 
     #[test]
@@ -429,5 +432,28 @@ Capture:
         profile.dsd_native.insert(2_822_400, RateVerdict::Clean);
         let caps = found[1].caps(&profile).unwrap();
         assert_eq!(caps.degraded_dsd_rates, [11_289_600]);
+    }
+
+    #[test]
+    fn only_confirmed_dop_reaches_the_caps_as_playable() {
+        let device = enumerate(&proc("dop"), &sys("dop"))
+            .into_iter()
+            .find(|d| d.descriptors.as_ref().is_some_and(Device::has_native_dsd))
+            .map(|mut d| {
+                d.ident.usbid = Some("2972:0047".into());
+                d.ident.serial = Serial::Usable("UNIDAD1".into());
+                d
+            })
+            .unwrap();
+        let mut profile = DeviceProfile::default();
+        profile.dop.insert(2_822_400, RateVerdict::Clean);
+        profile.dop.insert(5_644_800, RateVerdict::Degraded);
+        profile.dop.insert(11_289_600, RateVerdict::Unsupported);
+        profile.dop.insert(22_579_200, RateVerdict::Untested);
+        let expected = DopRates {
+            confirmed: vec![2_822_400],
+            rejected: vec![5_644_800, 11_289_600],
+        };
+        assert_eq!(device.caps(&profile).unwrap().dop, expected);
     }
 }

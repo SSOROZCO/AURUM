@@ -11,9 +11,9 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::panel::{self, Panel, Report};
+use crate::panel::{self, DsdRates, Panel, Report};
 use crate::selector::{Choice, Devices};
 use crate::session::State;
 use crate::verdict::{Finding, PathVerdict, Reason, Severity};
@@ -42,6 +42,8 @@ struct Status {
     position: f64,
     /// `hw:` tomado.
     exclusive: bool,
+    /// Suena bit-perfect: el volumen no se toca.
+    locked: bool,
 }
 
 /// El veredicto publicado y hasta qué comando contempla.
@@ -51,6 +53,15 @@ struct Published {
     report: Option<Report>,
     /// El tema espera porque otro tiene el DAC.
     busy: bool,
+    /// Última vuelta del hilo de audio.
+    beat: Option<Instant>,
+}
+
+/// Sin una vuelta en este tiempo, el hilo está trabado en una llamada.
+const STALLED_AFTER: Duration = Duration::from_secs(8);
+
+fn stalled(published: &Published) -> bool {
+    published.beat.is_some_and(|b| b.elapsed() > STALLED_AFTER)
 }
 
 /// Mientras el hilo no atendió lo último, vale lo que se le pidió.
@@ -237,13 +248,32 @@ impl Remote {
         self.switch(Cmd::Exclusive { choice, on, release }, release);
     }
 
+    fn stalled(&self) -> bool {
+        stalled(&self.published.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Mientras suena bit-perfect, el volumen se regula en el DAC.
+    pub fn volume_locked(&self) -> bool {
+        !self.stopping.get()
+            && self.armed.borrow().is_none()
+            && !self.stalled()
+            && self.status.lock().unwrap_or_else(PoisonError::into_inner).locked
+    }
+
     fn set_volume(&self, volume: f32) {
+        // Ninguna vía lo mueve con la ruta bloqueada.
+        if self.volume_locked() {
+            return;
+        }
         self.volume.set(volume);
         // No cambia el estado: no mueve la secuencia.
         let _ = self.commands.send((self.sent.get(), Cmd::Volume(volume)));
     }
 
     fn panel(&self) -> Panel {
+        if self.armed.borrow().is_none() && self.stalled() {
+            return Panel::Stalled;
+        }
         if self.released.get() {
             return Panel::Released;
         }
@@ -262,7 +292,10 @@ impl Remote {
 
     fn shutdown(&self) {
         let _ = self.commands.send((self.sent.get(), Cmd::Quit));
+        // Un hilo trabado no se espera: cerrar la app lo suelta todo.
+        let stalled = self.stalled();
         if let Some(thread) = self.thread.borrow_mut().take()
+            && !stalled
             && thread.join().is_err()
         {
             eprintln!("motor: el hilo de audio terminó con pánico");
@@ -383,6 +416,10 @@ impl Output {
         self.engine().is_some_and(Remote::holds_exclusive)
     }
 
+    pub fn volume_locked(&self) -> bool {
+        self.engine().is_some_and(Remote::volume_locked)
+    }
+
     pub fn release_device(&self) {
         if let Self::Engine(remote) = self {
             remote.release_device();
@@ -448,7 +485,6 @@ use linux::run;
 #[cfg(target_os = "linux")]
 mod linux {
     use std::sync::mpsc::RecvTimeoutError;
-    use std::time::Instant;
 
     use rodio::Source as _;
 
@@ -457,7 +493,7 @@ mod linux {
     use crate::decode::{DecodeError, TrackDecoder};
     use crate::dsd::{DsdReader, DsdStream, parse_dsd_header};
     use crate::engine::Engine;
-    use crate::hal::{Attempt, Caps, DevicePath, DspState, Intent, Policy, RungId};
+    use crate::hal::{Attempt, Caps, DopRates, DevicePath, DspState, Intent, Policy, RungId};
     use crate::verdict::Lang;
     use crate::engine::is_raw;
     use crate::packer::{SourceBlock, dop_s32_le, dsd_u32_be};
@@ -614,7 +650,27 @@ mod linux {
         busy: Option<(PathBuf, f64)>,
         /// Del dispositivo con que se armó el tema.
         device_name: Option<String>,
+        /// Tasa de bits del tema actual, si es DSD.
+        dsd_file: Option<u32>,
         reconfirm: bool,
+        /// La carga actual salió bit-perfect con el volumen al máximo.
+        locked: bool,
+        /// Arma el motor para un dispositivo: el de verdad o el de las pruebas.
+        engines: Engines,
+    }
+
+    /// Dispositivo `hw:`, dispositivo donde se mide el servidor y nodo.
+    type Engines = Box<dyn FnMut(DevicePath, DevicePath, Option<String>) -> Engine>;
+
+    fn real_engine(hw: DevicePath, measured: DevicePath, node: Option<String>) -> Engine {
+        Engine::new(Box::new(AlsaSink::new(hw)), Box::new(ServerSink::new(measured, node)))
+    }
+
+    /// Se decide al cargar: subir el volumen después no bloquea hasta la
+    /// carga siguiente.
+    fn locks(rung: Option<RungId>, volume: f32) -> bool {
+        matches!(rung, Some(RungId::Native | RungId::Dop | RungId::Exact))
+            && decibels(volume).abs() <= UNITY_TOLERANCE_DB
     }
 
     impl Worker {
@@ -726,7 +782,12 @@ mod linux {
 
         fn load(&mut self, path: &Path, at: f64) {
             self.busy = None;
+            self.locked = false;
             self.playing = path.to_path_buf();
+            // Después de un fallo no se hereda nada: sinks nuevos.
+            if self.session.as_ref().is_some_and(|(_, _, s)| s.state() == State::Failed) {
+                self.session = None;
+            }
             if self.registry.cards_changed() || self.session.is_none() {
                 self.registry.refresh();
             }
@@ -745,7 +806,7 @@ mod linux {
                 max_channels: 0,
                 native_dsd: false,
                 native_rates: Vec::new(),
-                dop: None,
+                dop: DopRates::default(),
                 degraded_dsd_rates: Vec::new(),
                 momentary_available: false,
             };
@@ -783,10 +844,7 @@ mod linux {
                     "motor: dispositivo {} nodo {node:?} exclusivo {}",
                     hw.0, policy.exclusive
                 );
-                let engine = Engine::new(
-                    Box::new(AlsaSink::new(hw.clone())),
-                    Box::new(ServerSink::new(measured, node.clone())),
-                );
+                let engine = (self.engines)(hw.clone(), measured, node.clone());
                 self.session = Some((hw, node, Session::new(engine)));
             }
             let Some((_, _, session)) = &mut self.session else { return };
@@ -794,11 +852,13 @@ mod linux {
             let dsd = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("dsf") || e.eq_ignore_ascii_case("dff"));
+            self.dsd_file = None;
             let played = if dsd {
                 match Dsd::open(path, self.dsd_rate) {
                     Ok(source) => {
                         let (native, pcm) = (source.native, source.rate);
                         self.rate = pcm;
+                        self.dsd_file = Some(native);
                         let played = session.play_source(source, &caps, &policy);
                         match session.attempt().map(|a| (a.rung, a.rate)) {
                             Some((RungId::Native, hz)) => {
@@ -837,6 +897,7 @@ mod linux {
             if let Some(rate) = session.rate() {
                 self.rate = rate;
             }
+            self.locked = played.is_ok() && locks(session.attempt().map(|a| a.rung), self.volume);
             if let Err(e) = played {
                 eprintln!("motor: no suena {}: {e:?}", path.display());
                 if session.dac_busy() {
@@ -863,23 +924,11 @@ mod linux {
             }
         }
 
-        /// Nativo y DoP no pueden bajar el volumen: el tema se vuelve a cargar
-        /// en la misma posición y va por CRIBA. `true` si lo hizo.
-        fn leave_raw_dsd(&mut self) -> bool {
-            if decibels(self.volume).abs() <= UNITY_TOLERANCE_DB {
-                return false;
-            }
-            let Some((_, _, session)) = &mut self.session else { return false };
-            if !session.attempt().is_some_and(|a| is_raw(a.rung))
-                || !matches!(session.state(), State::Playing | State::Paused)
-            {
-                return false;
-            }
-            let at = session.position() as f64 / f64::from(self.rate.max(1));
-            eprintln!("motor: volumen menor que el máximo; el DSD pasa a CRIBA a los {at:.1} s");
-            let path = self.playing.clone();
-            self.load(&path, at);
-            true
+        fn volume_locked(&self) -> bool {
+            self.locked
+                && self.session.as_ref().is_some_and(|(_, _, s)| {
+                    s.holds_exclusive() && matches!(s.state(), State::Playing | State::Paused)
+                })
         }
 
         fn handle(&mut self, command: Cmd) -> bool {
@@ -896,13 +945,13 @@ mod linux {
                     self.seek(seconds);
                 }
                 Cmd::Volume(volume) => {
+                    // Con la ruta bloqueada no se aplica: un pedido que llegó
+                    // antes de que la pantalla lo supiera vale recién en la
+                    // próxima carga. Nunca se sube solo.
+                    let locked = self.volume_locked();
                     self.volume = volume;
-                    if let Some((_, _, session)) = &mut self.session {
+                    if !locked && let Some((_, _, session)) = &mut self.session {
                         session.set_volume(decibels(volume));
-                        // En pausa no: se soltaría el DAC.
-                        if session.state() == State::Playing {
-                            self.leave_raw_dsd();
-                        }
                     }
                 }
                 Cmd::Pause => {
@@ -925,9 +974,14 @@ mod linux {
                     // Con el DAC ocupado, `play` es volver a intentar.
                     if let Some((path, at)) = self.busy.take() {
                         self.load(&path, at);
-                    } else if !self.leave_raw_dsd()
-                        && let Some((_, _, session)) = &mut self.session
+                    } else if let Some((_, _, session)) = &mut self.session
+                        && session.state() == State::Failed
                     {
+                        // `play` después de un fallo es volver a intentar.
+                        let at = session.position() as f64 / f64::from(self.rate.max(1));
+                        let path = self.playing.clone();
+                        self.load(&path, at);
+                    } else if let Some((_, _, session)) = &mut self.session {
                         match session.resume() {
                             Ok(()) => eprintln!("motor: sigue"),
                             Err(e) => eprintln!("motor: no se pudo seguir: {e:?}"),
@@ -1029,17 +1083,23 @@ mod linux {
                     fallback: session.resample_fallback(),
                     device: self.device_name.clone(),
                     reconfirm: self.reconfirm,
+                    dsd: self.dsd_file.and_then(|file| {
+                        let output = session.attempt()?.rate;
+                        Some(DsdRates { file, output })
+                    }),
                 });
             }
         }
 
         fn status(&mut self, seq: u64) -> Status {
+            let locked = self.volume_locked();
             match &mut self.session {
                 Some((_, _, session)) => Status {
                     seq,
                     state: session.state(),
                     position: session.position() as f64 / f64::from(self.rate.max(1)),
                     exclusive: session.holds_exclusive(),
+                    locked,
                 },
                 None => match &self.busy {
                     Some((_, at)) => Status {
@@ -1047,6 +1107,7 @@ mod linux {
                         state: State::Paused,
                         position: *at,
                         exclusive: false,
+                        locked: false,
                     },
                     None => Status { seq, ..Status::default() },
                 },
@@ -1082,7 +1143,10 @@ mod linux {
             playing: PathBuf::new(),
             busy: None,
             device_name: None,
+            dsd_file: None,
             reconfirm: false,
+            locked: false,
+            engines: Box::new(real_engine),
         };
         let mut seq = 0;
         let mut wait = Duration::from_millis(50);
@@ -1119,6 +1183,7 @@ mod linux {
             *shared.lock().unwrap_or_else(PoisonError::into_inner) = status;
             let mut published = screen.lock().unwrap_or_else(PoisonError::into_inner);
             published.seq = seq;
+            published.beat = Some(Instant::now());
             published.busy = worker.busy.is_some();
             if published.report != worker.report {
                 published.report.clone_from(&worker.report);
@@ -1131,7 +1196,11 @@ mod linux {
     mod worker_tests {
         use super::*;
         use crate::devices::tests::{proc, sys};
-        use crate::hal::Target;
+        use crate::hal::{
+            FakeCaps, FakeSink, Fault as SinkFault, PcmSink, Point, Prepared, Script, SinkError,
+            SinkErrorKind, Target, Written,
+        };
+        use crate::hal::RateSet;
         use crate::packer::SampleBlock;
         use crate::probe::SampleFormat;
         use crate::nodes::DumpSource;
@@ -1213,8 +1282,162 @@ mod linux {
                 playing: PathBuf::new(),
                 busy: None,
                 device_name: None,
+                dsd_file: None,
                 reconfirm: false,
+                locked: false,
+                engines: Box::new(real_engine),
             }
+        }
+
+        fn wav(tag: &str) -> PathBuf {
+            let data = vec![1u8; 4 * 4_000];
+            let mut out = b"RIFF".to_vec();
+            out.extend((36 + data.len() as u32).to_le_bytes());
+            out.extend(b"WAVEfmt ");
+            out.extend(16u32.to_le_bytes());
+            out.extend(1u16.to_le_bytes());
+            out.extend(2u16.to_le_bytes());
+            out.extend(44_100u32.to_le_bytes());
+            out.extend(176_400u32.to_le_bytes());
+            out.extend(4u16.to_le_bytes());
+            out.extend(16u16.to_le_bytes());
+            out.extend(b"data");
+            out.extend((data.len() as u32).to_le_bytes());
+            out.extend(data);
+            let path = std::env::temp_dir().join(format!("aurum-fail-{tag}-{}.wav", std::process::id()));
+            std::fs::write(&path, out).unwrap();
+            path
+        }
+
+        /// El primer motor falla al escribir por el servidor, como el DAC que
+        /// PipeWire no recuperó; los siguientes andan.
+        fn failing_once(tag: &str) -> Worker {
+            let mut first = true;
+            let mut worker = worker(tag);
+            worker.engines = Box::new(move |hw, _, _| {
+                let script = if std::mem::take(&mut first) {
+                    let error = SinkError::new(SinkErrorKind::OpenFailed);
+                    Script::new().push(RungId::Shared, Point::WriteAfter, SinkFault::Fail(error))
+                } else {
+                    Script::new()
+                };
+                // El servidor admite lo que se le pida.
+                let mut any = FakeCaps::q1(true);
+                any.formats = Caps::uniform(
+                    &[SampleFormat::S16Le, SampleFormat::S24Le, SampleFormat::S32Le, SampleFormat::Special],
+                    &RateSet::discrete(&[44_100, 48_000]),
+                );
+                let sink = |script| {
+                    Box::new(ServerFake(FakeSink::new(hw.clone(), any.clone(), script)))
+                };
+                Engine::new(sink(Script::new()), sink(script))
+            });
+            worker
+        }
+
+        /// El falso no tiene servidor: se le presenta como exclusivo.
+        struct ServerFake(FakeSink);
+
+        impl PcmSink for ServerFake {
+            fn device(&self) -> &DevicePath {
+                self.0.device()
+            }
+            fn prepare(&mut self, attempt: &Attempt) -> Result<Prepared, SinkError> {
+                let mut attempt = attempt.clone();
+                attempt.target = Target::Exclusive(self.0.device().clone());
+                self.0.prepare(&attempt)
+            }
+            fn write(&mut self, block: &SampleBlock<'_>) -> Result<Written, SinkError> {
+                self.0.write(block)
+            }
+            fn momentary_hz(&mut self) -> Option<f64> {
+                self.0.momentary_hz()
+            }
+            fn pause(&mut self) -> Result<(), SinkError> {
+                self.0.pause()
+            }
+            fn resume(&mut self) -> Result<(), SinkError> {
+                self.0.resume()
+            }
+            fn drain(&mut self) -> Result<(), SinkError> {
+                self.0.drain()
+            }
+            fn flush(&mut self) -> Result<(), SinkError> {
+                self.0.flush()
+            }
+            fn pending_frames(&mut self) -> Option<u64> {
+                self.0.pending_frames()
+            }
+            fn stop(&mut self) {
+                self.0.stop()
+            }
+            fn xruns(&self) -> u64 {
+                self.0.xruns()
+            }
+        }
+
+        /// Vueltas del hilo hasta que la sesión cumpla `done`.
+        fn pump(worker: &mut Worker, done: impl Fn(State, u64) -> bool) {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(5) {
+                let session = &mut worker.session.as_mut().unwrap().2;
+                session.step();
+                if done(session.state(), session.stats().frames_written) {
+                    worker.observe(true);
+                    return;
+                }
+                std::thread::yield_now();
+            }
+            panic!("la sesión no llegó");
+        }
+
+        fn shown(worker: &Worker) -> crate::panel::View {
+            let panel = crate::panel::choose(false, false, false, worker.report.as_ref());
+            crate::panel::view(&panel, crate::i18n::Lang::EsRp)
+        }
+
+        #[test]
+        fn after_a_sink_failure_the_next_track_starts_clean() {
+            let mut worker = failing_once("sequence");
+            let path = wav("sequence");
+            let load = |path: &Path| Cmd::Load { path: path.into(), at: 0.0, volume: 1.0 };
+            worker.handle(load(&path));
+            pump(&mut worker, |state, _| state == State::Failed);
+            let failed = shown(&worker);
+            assert_eq!(failed.level, crate::panel::AMBER);
+            assert!(!failed.detail.is_empty());
+
+            worker.handle(load(&path));
+            pump(&mut worker, |_, written| written > 0);
+            assert!(worker.status(2).state == State::Playing);
+            assert_ne!(shown(&worker).level, crate::panel::MEASURING);
+            assert_ne!(shown(&worker).detail, failed.detail);
+            std::fs::remove_file(path).unwrap();
+        }
+
+        #[test]
+        fn play_after_a_failure_tries_again() {
+            let mut worker = failing_once("retry");
+            let path = wav("retry");
+            worker.handle(Cmd::Load { path: path.clone(), at: 0.0, volume: 1.0 });
+            pump(&mut worker, |state, _| state == State::Failed);
+            worker.handle(Cmd::Resume);
+            pump(&mut worker, |_, written| written > 0);
+            assert!(worker.status(2).state == State::Playing);
+            std::fs::remove_file(path).unwrap();
+        }
+
+        #[test]
+        fn only_a_bit_perfect_load_at_full_volume_locks_the_slider() {
+            for rung in [RungId::Native, RungId::Dop, RungId::Exact] {
+                assert!(locks(Some(rung), 1.0));
+                assert!(!locks(Some(rung), 0.9));
+                assert!(!locks(Some(rung), 0.0));
+            }
+            for rung in [RungId::Resampled, RungId::Truncated, RungId::Shared, RungId::Criba] {
+                assert!(!locks(Some(rung), 1.0));
+            }
+            assert!(!locks(None, 1.0));
         }
 
         #[test]
@@ -1260,7 +1483,7 @@ mod tests {
 
     #[test]
     fn the_request_holds_until_the_thread_answers() {
-        let old = Status { seq: 1, state: State::Ended, position: 9.0, exclusive: false };
+        let old = Status { seq: 1, state: State::Ended, position: 9.0, exclusive: false, locked: false };
         assert!(view(old, 2, (State::Playing, 0.0)) == (State::Playing, 0.0));
         assert!(view(old, 1, (State::Playing, 0.0)) == (State::Ended, 9.0));
     }
@@ -1294,6 +1517,35 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_route_ignores_the_volume() {
+        let (remote, orders) = remote("a.flac", 0.0);
+        remote.status.lock().unwrap().locked = true;
+        assert!(remote.volume_locked());
+        remote.set_volume(0.3);
+        assert_eq!(remote.volume.get(), 1.0);
+        assert!(orders.try_recv().is_err());
+        // Al soltar el DAC vuelve a estar disponible.
+        remote.status.lock().unwrap().locked = false;
+        remote.set_volume(0.3);
+        assert_eq!(remote.volume.get(), 0.3);
+
+    }
+
+    #[test]
+    fn a_thread_that_does_not_answer_is_said_instead_of_measuring() {
+        let (remote, _orders) = remote("a.flac", 0.0);
+        remote.status.lock().unwrap().locked = true;
+        remote.fresh.set(1);
+        assert_eq!(remote.panel(), Panel::Measuring);
+        remote.published.lock().unwrap().beat = Instant::now().checked_sub(STALLED_AFTER * 2);
+        assert_eq!(remote.panel(), Panel::Stalled);
+        assert!(!remote.volume_locked());
+        let view = panel::view(&remote.panel(), crate::i18n::Lang::EsRp);
+        assert_eq!(view.level, panel::AMBER);
+        assert_eq!(view.headline, "DEGRADADO");
+    }
+
+    #[test]
     fn releasing_the_device_rearms_only_a_live_track() {
         let track = PathBuf::from("a.flac");
         for state in [State::Playing, State::Paused] {
@@ -1308,7 +1560,8 @@ mod tests {
     /// Sin hilo: el test hace de motor.
     fn remote(playing: &str, at: f64) -> (Remote, Receiver<(u64, Cmd)>) {
         let (commands, orders) = channel();
-        let status = Status { seq: 0, state: State::Playing, position: at, exclusive: true };
+        let status =
+            Status { seq: 0, state: State::Playing, position: at, exclusive: true, locked: false };
         let remote = Remote {
             commands,
             status: Arc::new(Mutex::new(status)),

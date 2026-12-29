@@ -137,6 +137,17 @@ export component PlayerBar inherits Rectangle {
             volume <=> PlayState.volume;
             muted <=> PlayState.muted;
             changed(vol) => { PlayState.volume-changed(vol); }
+            locked: PlayState.volume-locked;
+        }
+
+        if PlayState.volume-locked: Text {
+            x: parent.width - 28px - 32px - 190px;
+            y: 41px;
+            width: 190px;
+            horizontal-alignment: right;
+            text: I18n.t.volume-locked;
+            color: Theme.text-muted;
+            font-size: 10px;
         }
 
         menu-host := Rectangle {

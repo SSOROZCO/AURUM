@@ -92,6 +92,8 @@ export global PlayState {
     callback release-device();
     callback seek(float);
     callback volume-changed(float);
+    // Suena bit-perfect: ni el deslizador ni las teclas mueven el volumen.
+    in property <bool> volume-locked;
     callback next();
     callback prev();
     // Repeat mode owned by Rust: 0 = Off, 1 = All, 2 = One. Slint only renders

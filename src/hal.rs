@@ -122,6 +122,16 @@ pub struct FormatRates {
     pub rates: RateSet,
 }
 
+/// Lo que el usuario confirmó sobre DoP en este DAC, por tasa DSD. Una tasa
+/// que no está en ninguna lista no se probó: no suena por DoP.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DopRates {
+    /// Música confirmada.
+    pub confirmed: Vec<u32>,
+    /// Ruido confirmado o no admitida: no se ofrece más.
+    pub rejected: Vec<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Caps {
     pub formats: Vec<FormatRates>,
@@ -130,9 +140,7 @@ pub struct Caps {
     /// Tasas de cuadro (portadora) de los altsets `DSD_U32_BE`. Van aparte de
     /// `formats`: no son tasas PCM.
     pub native_rates: Vec<u32>,
-    /// `None`: no se ofrece DoP. `Some`: se ofrece, menos en las tasas DSD
-    /// que lista.
-    pub dop: Option<Vec<u32>>,
+    pub dop: DopRates,
     pub degraded_dsd_rates: Vec<u32>,
     pub momentary_available: bool,
 }
@@ -440,7 +448,8 @@ impl FaultSource for Script {
 pub struct FakeCaps;
 
 impl FakeCaps {
-    /// Q1: solo `S32_LE`, hasta 384k, DSD256 degradado.
+    /// Q1 Mark II, lo medido: `S32_LE` hasta 384k y altsets `DSD_U32_BE` para
+    /// DSD64, DSD128 y DSD256, que sonaron enteros. DoP sin confirmar.
     pub fn q1(momentary_available: bool) -> Caps {
         Caps {
             formats: Caps::uniform(
@@ -450,10 +459,10 @@ impl FakeCaps {
                 ]),
             ),
             max_channels: 2,
-            native_dsd: false,
-            native_rates: Vec::new(),
-            dop: None,
-            degraded_dsd_rates: vec![11_289_600],
+            native_dsd: true,
+            native_rates: vec![88_200, 176_400, 352_800],
+            dop: DopRates::default(),
+            degraded_dsd_rates: Vec::new(),
             momentary_available,
         }
     }
@@ -811,7 +820,7 @@ mod tests {
         a.rate = 705_600;
         let err = sink(Script::new()).prepare(&a).unwrap_err();
         assert_eq!(err.kind, SinkErrorKind::RateRejected);
-        assert_eq!(FakeCaps::q1(true).degraded_dsd_rates, [11_289_600]);
+        assert!(FakeCaps::q1(true).degraded_dsd_rates.is_empty());
 
         let rates = FakeCaps::q1(true).formats[0].rates.clone();
         assert_eq!(rates.nearest(44_100), Some(44_100));

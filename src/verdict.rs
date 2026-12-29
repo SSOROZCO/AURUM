@@ -57,6 +57,7 @@ pub enum Reason {
     DspActive,
     DsdToPcm,
     DopInsteadOfNative,
+    DopUnconfirmed,
     DsdRateDegraded,
     BitDepthPadded,
     BitDepthTruncated,
@@ -79,7 +80,7 @@ pub enum Reason {
 }
 
 impl Reason {
-    pub const ALL: [Reason; 29] = [
+    pub const ALL: [Reason; 30] = [
         Reason::SharedServer,
         Reason::PlugHw,
         Reason::UnknownRate,
@@ -90,6 +91,7 @@ impl Reason {
         Reason::DspActive,
         Reason::DsdToPcm,
         Reason::DopInsteadOfNative,
+        Reason::DopUnconfirmed,
         Reason::DsdRateDegraded,
         Reason::BitDepthPadded,
         Reason::BitDepthTruncated,
@@ -123,6 +125,7 @@ impl Reason {
             Self::DspActive => "dsp_active",
             Self::DsdToPcm => "dsd_to_pcm",
             Self::DopInsteadOfNative => "dop_instead_of_native",
+            Self::DopUnconfirmed => "dop_unconfirmed",
             Self::DsdRateDegraded => "dsd_rate_degraded",
             Self::BitDepthPadded => "bit_depth_padded",
             Self::BitDepthTruncated => "bit_depth_truncated",
@@ -154,6 +157,7 @@ impl Reason {
             | Self::PlugHw
             | Self::Unmeasured
             | Self::DopInsteadOfNative
+            | Self::DopUnconfirmed
             | Self::DsdRateDegraded
             | Self::DeviceReservedByOther
             | Self::Preempted
@@ -191,6 +195,7 @@ impl Reason {
             Self::DspActive => "DSP activo en la ruta",
             Self::DsdToPcm => "DSD convertido a PCM",
             Self::DopInsteadOfNative => "DoP cuando el DAC acepta nativo",
+            Self::DopUnconfirmed => "DoP no está confirmado en este DAC",
             Self::DsdRateDegraded => "esa tasa DSD está marcada degradada en el DAC",
             Self::BitDepthPadded => "relleno de ceros hasta la palabra del dispositivo",
             Self::BitDepthTruncated => "truncado: el contenedor es más angosto que el archivo",
@@ -225,6 +230,7 @@ impl Reason {
             Self::DspActive => "DSP active in the path",
             Self::DsdToPcm => "DSD converted to PCM",
             Self::DopInsteadOfNative => "DoP although the DAC accepts native",
+            Self::DopUnconfirmed => "DoP is not confirmed on this DAC",
             Self::DsdRateDegraded => "that DSD rate is marked degraded on this DAC",
             Self::BitDepthPadded => "zero-padded to the device word",
             Self::BitDepthTruncated => "truncated: container narrower than the file",
@@ -413,6 +419,8 @@ pub struct Facts {
     pub dsd_source: bool,
     pub dsd_output: DsdOutput,
     pub native_dsd_available: bool,
+    /// DoP se habría intentado y falta la confirmación del usuario.
+    pub dop_unconfirmed: bool,
     pub software_volume_db: f64,
     pub replay_gain: bool,
     /// Ganancia de ReplayGain, si se conoce. `Some(0.0)` no pinta.
@@ -456,6 +464,7 @@ impl Default for Facts {
             dsd_source: false,
             dsd_output: DsdOutput::None,
             native_dsd_available: false,
+            dop_unconfirmed: false,
             software_volume_db: 0.0,
             replay_gain: false,
             replay_gain_db: None,
@@ -480,9 +489,15 @@ pub struct PathVerdict {
     /// Solo la ruta viva: de acá salen la severidad y el titular.
     findings: Vec<Finding>,
     history: Vec<Finding>,
+    /// Camino de un tema DSD en la ruta viva.
+    dsd_path: DsdOutput,
 }
 
 impl PathVerdict {
+    pub fn dsd_path(&self) -> DsdOutput {
+        self.dsd_path
+    }
+
     pub fn severity(&self) -> Severity {
         self.severity
     }
@@ -591,6 +606,7 @@ pub fn assess_exhausted(failures: &[Failure]) -> PathVerdict {
         severity,
         findings,
         history: Vec::new(),
+        dsd_path: DsdOutput::None,
     }
 }
 
@@ -674,7 +690,13 @@ pub fn assess(facts: &Facts) -> PathVerdict {
     }
     if facts.dsd_source {
         match facts.dsd_output {
-            DsdOutput::Pcm => push(Finding::new(Reason::DsdToPcm)),
+            DsdOutput::Pcm => {
+                push(Finding::new(Reason::DsdToPcm));
+                // Con volumen bajo iba por CRIBA igual: no hay nada que avisar.
+                if facts.dop_unconfirmed && facts.software_volume_db.abs() <= UNITY_TOLERANCE_DB {
+                    push(Finding::new(Reason::DopUnconfirmed));
+                }
+            }
             DsdOutput::Dop if facts.native_dsd_available => {
                 push(Finding::new(Reason::DopInsteadOfNative))
             }
@@ -738,6 +760,7 @@ pub fn assess(facts: &Facts) -> PathVerdict {
         severity,
         findings,
         history,
+        dsd_path: if facts.dsd_source { facts.dsd_output } else { DsdOutput::None },
     }
 }
 
@@ -1270,7 +1293,7 @@ mod tests {
 
     #[test]
     fn all_reasons_are_listed() {
-        assert_eq!(Reason::ALL.len(), 29);
+        assert_eq!(Reason::ALL.len(), 30);
         let unique: std::collections::HashSet<_> = Reason::ALL.iter().map(|r| r.code()).collect();
         assert_eq!(unique.len(), Reason::ALL.len());
     }

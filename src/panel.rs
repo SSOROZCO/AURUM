@@ -2,7 +2,7 @@
 
 use crate::i18n;
 use crate::session::Fallback;
-use crate::verdict::{self, Finding, PathVerdict, Reason, Severity};
+use crate::verdict::{self, DsdOutput, Finding, PathVerdict, Reason, Severity};
 
 /// Nivel que pinta la interfaz; `HIDDEN` no muestra nada.
 pub const HIDDEN: i32 = 0;
@@ -22,6 +22,43 @@ pub struct Report {
     pub device: Option<String>,
     /// El opt-in espera confirmación.
     pub reconfirm: bool,
+    /// Solo en temas DSD.
+    pub dsd: Option<DsdRates>,
+}
+
+/// Con el camino del veredicto, alcanza para la etiqueta del tema.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DsdRates {
+    /// Tasa de bits del archivo.
+    pub file: u32,
+    /// Tasa de cuadro que entrega AURUM; en CRIBA, la PCM que va al servidor.
+    pub output: u32,
+}
+
+/// La etiqueta de tasa de un tema DSD. Vacía mientras no se sabe el camino:
+/// antes de `play` la pantalla dice solo DSF o DFF.
+pub fn rate_label(panel: &Panel) -> String {
+    let Panel::Report(report) = panel else { return String::new() };
+    let Some(rates) = report.dsd else { return String::new() };
+    match report.verdict.dsd_path() {
+        DsdOutput::None => String::new(),
+        DsdOutput::Native | DsdOutput::Dop => {
+            let base = if rates.file % 44_100 == 0 { 44_100 } else { 48_000 };
+            format!("DSD{}", rates.file / base)
+        }
+        DsdOutput::Pcm if rates.output % 1000 == 0 => format!("{} kHz", rates.output / 1000),
+        DsdOutput::Pcm => format!("{:.1} kHz", f64::from(rates.output) / 1000.0),
+    }
+}
+
+fn path_name(path: DsdOutput, lang: verdict::Lang) -> Option<&'static str> {
+    let es = lang == verdict::Lang::Es;
+    match path {
+        DsdOutput::None => None,
+        DsdOutput::Native => Some(if es { "DSD nativo" } else { "Native DSD" }),
+        DsdOutput::Dop => Some("DoP"),
+        DsdOutput::Pcm => Some(if es { "CRIBA a PCM" } else { "CRIBA to PCM" }),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +69,8 @@ pub enum Panel {
     Released,
     /// Otro tiene el DAC; el tema espera.
     Busy,
+    /// El hilo de audio no contesta.
+    Stalled,
     Report(Report),
 }
 
@@ -90,6 +129,13 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
                 detail: String::new(),
             };
         }
+        Panel::Stalled => {
+            return View {
+                level: AMBER,
+                headline: Severity::Degraded.label(verdict_lang(lang)).to_string(),
+                detail: i18n::texts(lang).engine_stalled.to_string(),
+            };
+        }
         Panel::Report(report) => report,
     };
     // Primero: el detalle se corta si es largo.
@@ -100,6 +146,8 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
     let verdict = &report.verdict;
     let mut findings: Vec<&Finding> = verdict.findings().iter().collect();
     findings.sort_by_key(|f| rank(f));
+    // El aviso de DoP va arriba: abajo se puede cortar.
+    findings.sort_by_key(|f| f.reason != Reason::DopUnconfirmed);
     let mut lines: Vec<String> = notice.into_iter().collect();
     lines.extend(findings.iter().map(|f| match &report.device {
         Some(name) if f.reason == Reason::SharedServer && f.detail.is_some() => {
@@ -127,7 +175,10 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
             Severity::Degraded => AMBER,
             Severity::NotBitPerfect => RED,
         },
-        headline: verdict.headline(lang).to_string(),
+        headline: match path_name(verdict.dsd_path(), lang) {
+            Some(path) => format!("{} · {path}", verdict.headline(lang)),
+            None => verdict.headline(lang).to_string(),
+        },
         detail: lines.join("\n"),
     }
 }
@@ -139,7 +190,7 @@ mod tests {
     use crate::verdict::{Facts, Failure, Reason, assess};
 
     fn report(verdict: PathVerdict) -> Report {
-        Report { verdict, fallback: None, device: None, reconfirm: false }
+        Report { verdict, fallback: None, device: None, reconfirm: false, dsd: None }
     }
 
     fn shown(facts: Facts) -> Panel {
@@ -236,5 +287,51 @@ mod tests {
         let pending = Report { reconfirm: true, ..report(assess(&Facts::default())) };
         let text = view(&Panel::Report(pending), i18n::Lang::EsRp).detail;
         assert!(text.starts_with("El modo exclusivo queda apagado"));
+    }
+
+    fn dsd(output: DsdOutput) -> Facts {
+        Facts { dsd_source: true, dsd_output: output, ..Facts::default() }
+    }
+
+    #[test]
+    fn the_headline_names_the_dsd_path_in_both_languages() {
+        for (output, en, es) in [
+            (DsdOutput::Native, "Native DSD", "DSD nativo"),
+            (DsdOutput::Dop, "DoP", "DoP"),
+            (DsdOutput::Pcm, "CRIBA to PCM", "CRIBA a PCM"),
+        ] {
+            let panel = shown(dsd(output));
+            assert!(view(&panel, i18n::Lang::EnGb).headline.ends_with(&format!("· {en}")));
+            assert!(view(&panel, i18n::Lang::EsRp).headline.ends_with(&format!("· {es}")));
+        }
+        let pcm = view(&shown(Facts::default()), i18n::Lang::EnGb);
+        assert_eq!(pcm.headline, "BIT-PERFECT");
+    }
+
+    #[test]
+    fn the_unconfirmed_dop_line_comes_first() {
+        let facts = Facts { exclusive: false, dop_unconfirmed: true, ..dsd(DsdOutput::Pcm) };
+        let panel = shown(facts);
+        let first = |lang| view(&panel, lang).detail.lines().next().unwrap().to_string();
+        assert_eq!(first(i18n::Lang::EnGb), "DoP is not confirmed on this DAC");
+        assert_eq!(first(i18n::Lang::EsRp), "DoP no está confirmado en este DAC");
+    }
+
+    #[test]
+    fn the_rate_label_follows_the_path() {
+        let label = |output, file, rate| {
+            let dsd_rates = Some(DsdRates { file, output: rate });
+            let report = Report { dsd: dsd_rates, ..report(assess(&dsd(output))) };
+            rate_label(&Panel::Report(report))
+        };
+        assert_eq!(label(DsdOutput::Native, 11_289_600, 352_800), "DSD256");
+        assert_eq!(label(DsdOutput::Native, 3_072_000, 96_000), "DSD64");
+        assert_eq!(label(DsdOutput::Dop, 5_644_800, 352_800), "DSD128");
+        assert_eq!(label(DsdOutput::Native, 22_579_200, 705_600), "DSD512");
+        assert_eq!(label(DsdOutput::Pcm, 11_289_600, 88_200), "88.2 kHz");
+        assert_eq!(label(DsdOutput::Pcm, 2_822_400, 48_000), "48 kHz");
+        // Sin informe todavía: solo el formato.
+        assert_eq!(rate_label(&Panel::Measuring), "");
+        assert_eq!(rate_label(&Panel::Hidden), "");
     }
 }

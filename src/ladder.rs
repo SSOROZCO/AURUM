@@ -92,6 +92,23 @@ fn untouched(policy: &Policy) -> bool {
         && dsp.eq_bands == 0
 }
 
+/// Tasa de portadora si DoP es posible en este DAC para este archivo.
+fn dop_carrier(dsd_rate: u32, caps: &Caps) -> Option<u32> {
+    carrier_for_dop(dsd_rate).filter(|&rate| caps.supports(SampleFormat::S32Le, rate))
+}
+
+/// DoP se habría intentado, pero nadie confirmó que en este DAC sea música.
+pub fn dop_unconfirmed(intent: &Intent, caps: &Caps, policy: &Policy) -> bool {
+    let Some(dsd_rate) = intent.dsd_rate else { return false };
+    policy.exclusive
+        && untouched(policy)
+        && intent.channels > 0
+        && intent.channels <= caps.max_channels
+        && dop_carrier(dsd_rate, caps).is_some()
+        && !caps.dop.confirmed.contains(&dsd_rate)
+        && !caps.dop.rejected.contains(&dsd_rate)
+}
+
 pub fn ladder(intent: &Intent, caps: &Caps, policy: &Policy, device: &DevicePath) -> Vec<Attempt> {
     let bits = intent.depth.bits();
     let exclusive = |rung, rate, format, resampler| Attempt {
@@ -121,9 +138,9 @@ pub fn ladder(intent: &Intent, caps: &Caps, policy: &Policy, device: &DevicePath
         {
             out.push(exclusive(RungId::Native, rate, SampleFormat::DsdU32Be, None));
         }
-        if let Some(rate) = carrier_for_dop(dsd_rate)
-            && caps.dop.as_ref().is_some_and(|bad| !bad.contains(&dsd_rate))
-            && caps.supports(SampleFormat::S32Le, rate)
+        // DoP solo con la confirmación guardada: sin ella puede ser ruido.
+        if let Some(rate) = dop_carrier(dsd_rate, caps)
+            && caps.dop.confirmed.contains(&dsd_rate)
         {
             out.push(exclusive(RungId::Dop, rate, SampleFormat::S32Le, None));
         }
@@ -162,6 +179,7 @@ pub fn ladder(intent: &Intent, caps: &Caps, policy: &Policy, device: &DevicePath
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hal::DopRates;
     use crate::hal::{FakeCaps, FormatRates, RateSet};
     use crate::probe::CANONICAL_RATES;
     use crate::verdict::SourceDepth;
@@ -361,7 +379,7 @@ mod tests {
         Caps {
             native_dsd: true,
             native_rates: vec![88_200, 176_400, 352_800],
-            dop: Some(Vec::new()),
+            dop: DopRates { confirmed: vec![2_822_400, 5_644_800], rejected: Vec::new() },
             degraded_dsd_rates: Vec::new(),
             ..FakeCaps::q1(true)
         }
@@ -385,11 +403,11 @@ mod tests {
         let mut c = dsd_caps();
         c.degraded_dsd_rates = vec![2_822_400];
         assert_eq!(steps(&dsd(2_822_400), &c)[0].0, Dop);
-        c.dop = Some(vec![2_822_400]);
+        c.dop = DopRates { confirmed: Vec::new(), rejected: vec![2_822_400] };
         assert_eq!(steps(&dsd(2_822_400), &c), [(Shared, 88_200, S32Le)]);
         let mut c = dsd_caps();
         c.native_rates.clear();
-        c.dop = None;
+        c.dop = DopRates::default();
         assert_eq!(steps(&dsd(2_822_400), &c), [(Shared, 88_200, S32Le)]);
     }
 
@@ -409,6 +427,46 @@ mod tests {
     fn dsd_source_falls_to_shared() {
         let mut dsd = intent(176_400, 1);
         dsd.dsd_rate = Some(2_822_400);
-        assert_eq!(steps(&dsd, &FakeCaps::q1(true)), [(Shared, 176_400, S32Le)]);
+        let caps = Caps { native_rates: Vec::new(), ..FakeCaps::q1(true) };
+        assert_eq!(steps(&dsd, &caps), [(Shared, 176_400, S32Le)]);
+    }
+
+    #[test]
+    fn dop_is_offered_only_when_confirmed() {
+        let no_native = |dop| Caps { native_rates: Vec::new(), dop, ..dsd_caps() };
+        let rate = 2_822_400;
+        let criba = [(Shared, 88_200, S32Le)];
+        assert_eq!(steps(&dsd(rate), &no_native(DopRates::default())), criba);
+        let rejected = DopRates { confirmed: Vec::new(), rejected: vec![rate] };
+        assert_eq!(steps(&dsd(rate), &no_native(rejected)), criba);
+        // La confirmación es por tasa: la de DSD128 no vale para DSD64.
+        let other = DopRates { confirmed: vec![5_644_800], rejected: Vec::new() };
+        assert_eq!(steps(&dsd(rate), &no_native(other)), criba);
+        let clean = DopRates { confirmed: vec![rate], rejected: Vec::new() };
+        assert_eq!(steps(&dsd(rate), &no_native(clean))[0], (Dop, 176_400, S32Le));
+    }
+
+    #[test]
+    fn dop_is_flagged_as_unconfirmed_only_when_it_would_have_been_tried() {
+        let caps = Caps { dop: DopRates::default(), ..dsd_caps() };
+        let mut quiet = opted();
+        quiet.dsp.volume_db = -6.0;
+        assert!(dop_unconfirmed(&dsd(2_822_400), &caps, &opted()));
+        assert!(!dop_unconfirmed(&dsd(2_822_400), &caps, &Policy::default()));
+        assert!(!dop_unconfirmed(&dsd(2_822_400), &caps, &quiet));
+        // DSD256 no tiene portadora DoP en este DAC.
+        assert!(!dop_unconfirmed(&dsd(11_289_600), &caps, &opted()));
+        assert!(!dop_unconfirmed(&dsd(2_822_400), &dsd_caps(), &opted()));
+        assert!(!dop_unconfirmed(&intent(44_100, 16), &caps, &opted()));
+    }
+
+    #[test]
+    fn q1_offers_native_dsd_from_64_to_256() {
+        let q1 = FakeCaps::q1(true);
+        for (dsd_rate, carrier) in
+            [(2_822_400, 88_200), (5_644_800, 176_400), (11_289_600, 352_800)]
+        {
+            assert_eq!(steps(&dsd(dsd_rate), &q1)[0], (Native, carrier, DsdU32Be));
+        }
     }
 }

@@ -326,8 +326,10 @@ impl DeviceProfile {
         self.native_verdict(dsd_rate).allows_native()
     }
 
+    /// Al revés que en nativo: DoP sin probar puede ser ruido a todo volumen,
+    /// así que solo vale la música confirmada.
     pub fn allows_dop(&self, dsd_rate: u32) -> bool {
-        self.dop.get(&dsd_rate).copied().unwrap_or(RateVerdict::Untested).allows_native()
+        self.dop.get(&dsd_rate) == Some(&RateVerdict::Clean)
     }
 }
 
@@ -394,6 +396,8 @@ impl ProfileStore {
             return Ok(None);
         };
         profile.usbid = ident.usbid.clone();
+        // Una confirmación de DoP tampoco viaja. El ruido confirmado sí.
+        profile.dop.retain(|_, v| *v != RateVerdict::Clean);
         // Ningún registro viejo es de esta unidad con certeza (eran de un id
         // o de un modelo): el opt-in no viaja, se confirma de nuevo.
         if profile.exclusive {
@@ -835,8 +839,9 @@ mod tests {
         {
             let s = store(&dir);
             old_record_with_usbid(&s, &base, Q1);
-            // Todo viaja menos el opt-in.
+            // Todo viaja menos el opt-in y el DoP confirmado.
             before = DeviceProfile {
+                dop: BTreeMap::new(),
                 exclusive: false,
                 confirm_exclusive: true,
                 ..s.read(&base).unwrap().unwrap()
@@ -1095,5 +1100,25 @@ mod tests {
         assert_eq!(RateVerdict::from_u8(99), RateVerdict::Untested);
         assert!(RateVerdict::Clean.allows_native());
         assert!(!RateVerdict::Degraded.allows_native());
+    }
+
+    #[test]
+    fn moving_a_profile_drops_confirmed_dop_and_keeps_degraded() {
+        let dir = TempDir::new("profile-dop-move");
+        let s = store(&dir);
+        let base = DeviceKey::new("Q1");
+        let old = DeviceProfile {
+            dop: BTreeMap::from([
+                (2_822_400, RateVerdict::Clean),
+                (5_644_800, RateVerdict::Degraded),
+            ]),
+            usbid: Some(Q1.into()),
+            ..DeviceProfile::default()
+        };
+        s.put(&base, &old).unwrap();
+        let (moved, identity) = s.load_for(&usb("Q1", Q1, "FA101293")).unwrap();
+        assert_eq!(identity.migrated_from, Some(base));
+        assert_eq!(moved.dop, BTreeMap::from([(5_644_800, RateVerdict::Degraded)]));
+        assert!(!moved.allows_dop(2_822_400));
     }
 }
