@@ -149,11 +149,33 @@ export component NowPlayingView inherits Rectangle {
             // Veredicto del motor. Sin motor nuevo el nivel queda en 0.
             if root.has-track && NowPlaying.verdict-level != 0: VerticalLayout {
                 spacing: 4px;
-                Text {
+                // Degradado (ámbar) y no bit-perfect (rojo) se tienen que ver de un vistazo.
+                if NowPlaying.verdict-level == 2 || NowPlaying.verdict-level == 3: alert := HorizontalLayout {
+                    property <color> tone: NowPlaying.verdict-level == 3 ? Theme.verdict-bad : Theme.verdict-warn;
+                    alignment: start;
+                    Rectangle {
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: alert.tone;
+                        background: alert.tone.with-alpha(0.14);
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            Text {
+                                text: NowPlaying.verdict-headline;
+                                color: alert.tone;
+                                font-size: 14px;
+                                font-weight: 800;
+                                letter-spacing: 1.5px;
+                            }
+                        }
+                    }
+                }
+                if NowPlaying.verdict-level != 2 && NowPlaying.verdict-level != 3: Text {
                     text: NowPlaying.verdict-level == 4 ? I18n.t.verdict-measuring : NowPlaying.verdict-headline;
                     color: NowPlaying.verdict-level == 1 ? Theme.verdict-ok
-                        : NowPlaying.verdict-level == 2 ? Theme.verdict-warn
-                        : NowPlaying.verdict-level == 3 ? Theme.verdict-bad
                         : Theme.text-muted;
                     font-size: 11px;
                     font-weight: 700;

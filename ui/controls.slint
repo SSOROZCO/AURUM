@@ -137,8 +137,10 @@ export component VolumeControl inherits Rectangle {
     in-out property <float> volume: 1.0;
     in-out property <bool> muted: false;
     in property <bool> locked;
+    in property <string> locked-hint;
+    // Se intentó mover el volumen trabado: muestra la burbuja un momento.
+    in-out property <bool> attempted;
     callback changed(float);
-    opacity: root.locked ? 0.4 : 1.0;
 
     // Muted shows an empty slider so the control never lies.
     property <float> display-volume: root.muted ? 0.0 : root.volume;
@@ -208,6 +210,25 @@ export component VolumeControl inherits Rectangle {
         background: #ffffff1f;
     }
 
+    // Trabado en bit-perfect: luz dorada fija, hecha con capas para que se vea
+    // igual con cualquier renderizador.
+    for spread in root.locked ? [7px, 4px, 2px] : []: Rectangle {
+        x: root.track-left - spread;
+        y: (root.height - 3px) / 2 - spread;
+        width: root.track-width * clamp(root.display-volume, 0.0, 1.0) + 2 * spread;
+        height: 3px + 2 * spread;
+        border-radius: self.height / 2;
+        background: Theme.gold.with-alpha(0.11);
+    }
+    for spread in root.locked ? [7px, 4px, 2px] : []: Rectangle {
+        x: root.track-left + root.track-width * clamp(root.display-volume, 0.0, 1.0) - 5px - spread;
+        y: (root.height - 10px) / 2 - spread;
+        width: 10px + 2 * spread;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.gold-bright.with-alpha(0.16);
+    }
+
     Rectangle {
         x: root.track-left;
         y: (root.height - 3px) / 2;
@@ -223,7 +244,7 @@ export component VolumeControl inherits Rectangle {
         width: 10px;
         height: 10px;
         border-radius: 5px;
-        background: Theme.text-primary;
+        background: root.locked ? Theme.gold-bright : Theme.text-primary;
     }
 
     slider-ta := TouchArea {
@@ -245,6 +266,35 @@ export component VolumeControl inherits Rectangle {
             root.volume = clamp(self.mouse-x / root.track-width, 0.0, 1.0);
             root.changed(root.volume);
         }
+    }
+
+    // Encima de todo mientras está trabado: los controles de abajo no reciben
+    // nada, así que acá se ve el intento.
+    if root.locked: TouchArea {
+        clicked => { root.attempted = true; }
+        if self.has-hover || root.attempted: Rectangle {
+            x: parent.width - self.width;
+            y: -30px;
+            width: hint.preferred-width + 20px;
+            height: 24px;
+            border-radius: 6px;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.line-strong;
+            hint := Text {
+                text: root.locked-hint;
+                color: Theme.text-row;
+                font-size: 11px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    Timer {
+        interval: 2500ms;
+        running: root.attempted;
+        triggered => { root.attempted = false; }
     }
 }
 

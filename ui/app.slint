@@ -295,7 +295,9 @@ export component AppWindow inherits Window {
                 PlayState.seek(clamp(NowPlaying.progress + (event.modifiers.shift ? 30 : 5) / max(1, NowPlaying.duration-secs), 0.0, 1.0));
                 accept
             // Up / Down: volume in 5% steps (also unmutes).
-            } else if ((event.text == Key.UpArrow || event.text == Key.DownArrow) && PlayState.volume-locked) {
+            } else if (PlayState.volume-locked && (event.text == Key.UpArrow || event.text == Key.DownArrow
+                    || (plain && (event.text == "m" || event.text == "M")))) {
+                PlayState.volume-attempted = true;
                 accept
             } else if (event.text == Key.UpArrow) {
                 PlayState.muted = false;
