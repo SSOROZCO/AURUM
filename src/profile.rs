@@ -451,6 +451,8 @@ impl ProfileStore {
         self.put(&ident.key(), &profile)
     }
 
+    // DoP está implementado pero no se ofrece, a propósito: esto solo lo usan
+    // las pruebas. Queda para quien quiera terminarlo en un fork.
     pub fn set_dop_verdict(&self, ident: &DeviceIdent, dsd_rate: u32, v: RateVerdict) -> Result<()> {
         let mut profile = self.for_write(ident)?;
         profile.dop.insert(dsd_rate, v);

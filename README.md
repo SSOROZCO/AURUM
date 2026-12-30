@@ -19,7 +19,8 @@ AURUM plays FLAC, MP3, M4A/ALAC, and DSD (DSF / DFF) through a single, self-cont
 ### Key Highlights
 
 - **Unified Rust Audio Engine:** Powered by [`Symphonia`](https://github.com/pdeljanov/Symphonia) for PCM formats, BRÚGV, a custom rational polyphase Kaiser resampler that carries PCM across sample rates (measured: 0.000 dB gain, worst spur about -122 dBc where rodio's linear interpolation gave -5.7 dBc at 19 kHz), and CRIBA, a custom DSD decimator (5th-order CIC with byte-moment tables feeding a 192-tap Kaiser polyphase FIR), for DSD.
-- **Streaming DSD-to-PCM:** Real-time decoding for DSD64, DSD128, DSD256, and DSD512 without full-file pre-conversion or disk caching. DSD512 was verified with a real file on a 2012 Mac Mini under load. *(Performs streaming DSD-to-PCM decimation rather than bit-perfect DoP / Native output).*
+- **Streaming DSD-to-PCM:** Real-time decoding for DSD64, DSD128, DSD256, and DSD512 without full-file pre-conversion or disk caching. DSD512 was verified with a real file on a 2012 Mac Mini under load.
+- **Native DSD where the DAC accepts it (Linux):** With the new audio engine (`AURUM_ENGINE=1`), exclusive mode switched on for the DAC in Settings and the volume at maximum, AURUM plays DSD natively through ALSA when the DAC accepts that rate. Otherwise it converts to PCM with CRIBA and says so on screen. Without the new engine, DSD is always converted to PCM and there is no such notice.
 - **Isolated DSD Pipeline:** The DSD engine initializes exclusively during DSF / DFF playback and drops cleanly when switching back to PCM formats. Every source is brought to the output rate chosen in Settings (48 to 384 kHz, see Output Rate below), keeping the output clock steady without extra session resampling and preventing playback speed anomalies across format transitions. Seeking inside a DSD track works like in any other format, and the saved position is restored on startup.
 - **Zero-Overhead Waveforms:** Deterministic peak generation with zero double-decoding and negligible CPU impact, delivering a consistent UI across all supported formats.
 - **Click-Free Transitions:** 30 ms fade-in and 50 ms fade-out envelopes prevent audio pops during automatic track changes.
@@ -37,7 +38,7 @@ AURUM plays FLAC, MP3, M4A/ALAC, and DSD (DSF / DFF) through a single, self-cont
 | **FLAC** | 16 / 24-bit, up to 192 kHz |
 | **MP3** | All standard bitrates (CBR / VBR) |
 | **M4A / ALAC** | Decoded natively via Symphonia |
-| **DSF / DFF** | DSD64, DSD128, DSD256, DSD512, stereo, 44.1 kHz family (auto-detected, real-time decimation by CRIBA to 48 or 88.2 kHz, then BRÚGV to the chosen output rate). DST-compressed DFF is not supported; unsupported layouts or rates are rejected with an error rather than decoded incorrectly |
+| **DSF / DFF** | DSD64, DSD128, DSD256, DSD512, stereo, 44.1 kHz family (auto-detected; native output under the conditions above, otherwise real-time decimation by CRIBA to PCM). DST-compressed DFF is not supported; unsupported layouts or rates are rejected with an error rather than decoded incorrectly |
 
 ---
 
@@ -74,8 +75,9 @@ Add your music folders from the gear panel in the Library view. AURUM scans each
 ### Output Rate
 
 Settings has an output rate selector, from 48 to 384 kHz, applied on
-restart. PCM is resampled by BRÚGV; DSD is decoded by CRIBA (to 48 or
-88.2 kHz) and brought to the chosen rate by BRÚGV. For a 44.1 kHz and DSD library the
+restart. PCM is resampled by BRÚGV; DSD that is not played natively is
+decoded by CRIBA (to 48 or 88.2 kHz) and brought to the chosen rate by
+BRÚGV. For a 44.1 kHz and DSD library the
 176.4 / 352.8 kHz family is the natural fit; for 48 / 96 kHz
 material, 192 / 384 kHz.
 
@@ -126,6 +128,8 @@ really supports.
 ---
 
 ## Architecture & DSD Pipeline
+
+These steps describe the PCM path: the default engine, and any DSD that is not played natively.
 
 1. **Header Parsing:** DSF / DFF headers are inspected for stream sample rate, channel layout, and total duration.
 2. **CRIBA Decimation:** The 1-bit DSD stream passes through a 5th-order CIC decimator with byte-moment tables feeding a 192-tap Kaiser polyphase FIR with exact CIC droop compensation. Two modes: 48 kHz out (passband -0.07 dB at 19 kHz, aliasing below -133 dB) and a high mode at 88.2 kHz used when the output rate allows it (flat within +0.01 dB to 35 kHz, alias rejection -136 to -149 dB). The same audio in DSF and DFF containers produces bit-identical output.

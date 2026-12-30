@@ -146,8 +146,9 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
     let verdict = &report.verdict;
     let mut findings: Vec<&Finding> = verdict.findings().iter().collect();
     findings.sort_by_key(|f| rank(f));
-    // El aviso de DoP va arriba: abajo se puede cortar.
-    findings.sort_by_key(|f| f.reason != Reason::DopUnconfirmed);
+    // DoP no se ofrece: avisar que falta confirmarlo sería prometer algo que no
+    // se puede hacer. El veredicto conserva el motivo.
+    findings.retain(|f| f.reason != Reason::DopUnconfirmed);
     let mut lines: Vec<String> = notice.into_iter().collect();
     lines.extend(findings.iter().map(|f| match &report.device {
         Some(name) if f.reason == Reason::SharedServer && f.detail.is_some() => {
@@ -309,12 +310,16 @@ mod tests {
     }
 
     #[test]
-    fn the_unconfirmed_dop_line_comes_first() {
+    fn the_unconfirmed_dop_reason_is_not_shown() {
         let facts = Facts { exclusive: false, dop_unconfirmed: true, ..dsd(DsdOutput::Pcm) };
+        assert!(assess(&facts).reasons().contains(&Reason::DopUnconfirmed));
         let panel = shown(facts);
-        let first = |lang| view(&panel, lang).detail.lines().next().unwrap().to_string();
-        assert_eq!(first(i18n::Lang::EnGb), "DoP is not confirmed on this DAC");
-        assert_eq!(first(i18n::Lang::EsRp), "DoP no está confirmado en este DAC");
+        for lang in [i18n::Lang::EnGb, i18n::Lang::EsRp] {
+            let view = view(&panel, lang);
+            assert!(!view.detail.contains("DoP"), "{}", view.detail);
+            // La conversión se sigue declarando.
+            assert!(view.detail.contains("PCM"), "{}", view.detail);
+        }
     }
 
     #[test]

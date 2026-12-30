@@ -138,6 +138,8 @@ pub fn ladder(intent: &Intent, caps: &Caps, policy: &Policy, device: &DevicePath
         {
             out.push(exclusive(RungId::Native, rate, SampleFormat::DsdU32Be, None));
         }
+        // DoP está implementado pero no se ofrece, a propósito: nada en AURUM
+        // guarda la confirmación, así que este escalón no se alcanza.
         // DoP solo con la confirmación guardada: sin ella puede ser ruido.
         if let Some(rate) = dop_carrier(dsd_rate, caps)
             && caps.dop.confirmed.contains(&dsd_rate)
