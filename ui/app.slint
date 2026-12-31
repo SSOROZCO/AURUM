@@ -148,13 +148,17 @@ export component AppWindow inherits Window {
                         load-folder => { root.load-folder(); }
                     }
 
+                    // Dormido: no es el espectro real (eso perjudicaba a CRIBA
+                    // con DSD pesado) ni cumple el boceto. No borrar, despertar
+                    // cuando el diseño lo merezca.
                     EqBars {
+                        visible: false;
                         x: 28px;
                         y: parent.height - 28px - self.height;
                         height: 22px;
                         playing: PlayState.is-playing;
                         base: [0.4, 0.7, 0.5, 0.9, 0.6, 0.8, 0.45, 0.65, 0.35, 0.55];
-                        visible: (parent.width - 700px) / 2 > 90px;
+                        // visible: (parent.width - 700px) / 2 > 90px;
                         opacity: NowPlaying.title != "" ? 0.8 : 0.0;
                     }
 
