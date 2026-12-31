@@ -1,7 +1,8 @@
 //! Lo que la pantalla muestra del veredicto. Puro: sin hilos ni Slint.
 
+use crate::decode::DecodeError;
 use crate::i18n;
-use crate::session::Fallback;
+use crate::session::{Fallback, SessionError};
 use crate::verdict::{self, DsdOutput, Finding, PathVerdict, Reason, Severity};
 
 /// Nivel que pinta la interfaz; `HIDDEN` no muestra nada.
@@ -71,7 +72,74 @@ pub enum Panel {
     Busy,
     /// El hilo de audio no contesta.
     Stalled,
+    /// El tema no suena; `play` lo reintenta.
+    Failed(Failed),
     Report(Report),
+}
+
+/// En qué momento falló.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Open,
+    Playing,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failed {
+    stage: Stage,
+    cause: SessionError,
+}
+
+impl Failed {
+    pub fn new(stage: Stage, cause: SessionError) -> Self {
+        Self { stage, cause }
+    }
+
+    /// Desde dónde reintenta `play`. Si falló el dispositivo, donde iba. Si
+    /// falló el archivo o el salto, desde el principio: volver al mismo punto
+    /// repetiría el error. Al abrir todavía no se llegó a ningún punto malo.
+    pub fn retry_at(&self, at: f64) -> f64 {
+        match self.cause {
+            SessionError::Decode(_) if self.stage == Stage::Playing => 0.0,
+            _ => at,
+        }
+    }
+
+    fn headline(&self, lang: i18n::Lang) -> String {
+        let texts = i18n::texts(lang);
+        match (&self.cause, self.stage) {
+            (SessionError::Decode(DecodeError::Seek(_)), _) => texts.failed_seek,
+            (_, Stage::Open) => texts.failed_open,
+            (_, Stage::Playing) => texts.failed_playing,
+        }
+        .to_string()
+    }
+
+    /// El motivo y qué hacer.
+    fn detail(&self, lang: i18n::Lang) -> String {
+        let texts = i18n::texts(lang);
+        let verdict_lang = verdict_lang(lang);
+        let mut lines = match &self.cause {
+            SessionError::Decode(e) => vec![e.describe(verdict_lang)],
+            SessionError::Sink(e) => vec![match e.to_failure() {
+                Some(failure) => failure.reason.describe(verdict_lang).to_string(),
+                None => Reason::Xrun.describe(verdict_lang).to_string(),
+            }],
+            SessionError::NoRoute(verdict) => verdict
+                .findings()
+                .iter()
+                .filter(|f| f.reason != Reason::DopUnconfirmed)
+                .map(|f| f.render_line(verdict_lang))
+                .collect(),
+            SessionError::Resample(_) => vec![texts.failed_rate.to_string()],
+            SessionError::Ring(_) | SessionError::DecoderDied | SessionError::NoTrack => {
+                vec![texts.failed_internal.to_string()]
+            }
+        };
+        // La indicación va primero: el detalle se corta si es largo.
+        lines.insert(0, texts.failed_hint.to_string());
+        lines.join("\n")
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -134,6 +202,13 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
                 level: AMBER,
                 headline: Severity::Degraded.label(verdict_lang(lang)).to_string(),
                 detail: i18n::texts(lang).engine_stalled.to_string(),
+            };
+        }
+        Panel::Failed(failed) => {
+            return View {
+                level: RED,
+                headline: failed.headline(lang),
+                detail: failed.detail(lang),
             };
         }
         Panel::Report(report) => report,
@@ -261,6 +336,22 @@ mod tests {
         );
         let es = view(&Panel::Busy, i18n::Lang::EsRp);
         assert_eq!(es.headline, "DAC ocupado por otra aplicación");
+    }
+
+    #[test]
+    fn a_failed_track_is_said_in_both_languages() {
+        let cause = SessionError::Decode(DecodeError::Open("x".into()));
+        let panel = Panel::Failed(Failed::new(Stage::Open, cause));
+        let en = view(&panel, i18n::Lang::EnGb);
+        let es = view(&panel, i18n::Lang::EsRp);
+        assert_eq!((en.level, es.level), (RED, RED));
+        assert_eq!(en.headline, "Could not play this track");
+        assert_eq!(es.headline, "No se pudo reproducir el tema");
+        assert!(en.detail.starts_with("Press play") && en.detail.contains("could not be opened"));
+        assert!(es.detail.starts_with("Pulse reproducir") && es.detail.contains("no se pudo abrir"));
+        let seek = SessionError::Decode(DecodeError::Seek("x".into()));
+        let seek = view(&Panel::Failed(Failed::new(Stage::Playing, seek)), i18n::Lang::EsRp);
+        assert_eq!(seek.headline, "No se pudo saltar");
     }
 
     #[test]

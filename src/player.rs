@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::panel::{self, DsdRates, Panel, Report};
+use crate::panel::{self, DsdRates, Failed, Panel, Report, Stage};
 use crate::selector::{Choice, Devices};
 use crate::session::State;
 use crate::verdict::{Finding, PathVerdict, Reason, Severity};
@@ -53,6 +53,8 @@ struct Published {
     report: Option<Report>,
     /// El tema espera porque otro tiene el DAC.
     busy: bool,
+    /// El tema no suena y hay que decirlo.
+    failure: Option<Failed>,
     /// Última vuelta del hilo de audio.
     beat: Option<Instant>,
 }
@@ -282,6 +284,12 @@ impl Remote {
         if published.busy && !stale && self.armed.borrow().is_none() {
             return Panel::Busy;
         }
+        if let Some(failed) = &published.failure
+            && !stale
+            && self.armed.borrow().is_none()
+        {
+            return Panel::Failed(failed.clone());
+        }
         panel::choose(
             self.armed.borrow().is_some(),
             stale,
@@ -502,7 +510,7 @@ mod linux {
     use crate::registry::{Registry, route};
     use crate::selector::{self, Fault, OptIn, Row};
     use crate::server_sink::ServerSink;
-    use crate::session::{CHUNK, Event, Session, Source, Step};
+    use crate::session::{CHUNK, Event, Session, SessionError, Source, Step};
     use crate::verdict::SourceDepth;
 
     /// Si nadie pide el siguiente tras el fin natural, se suelta igual.
@@ -618,7 +626,7 @@ mod linux {
             let to = Duration::from_secs_f64(frame as f64 / f64::from(self.rate));
             self.stream
                 .try_seek(to)
-                .map_err(|e| DecodeError::Corrupt(e.to_string()))?;
+                .map_err(|e| DecodeError::Seek(e.to_string()))?;
             Ok(frame)
         }
     }
@@ -648,6 +656,8 @@ mod linux {
         playing: PathBuf,
         /// Tema y segundos que esperan a que el otro suelte el DAC.
         busy: Option<(PathBuf, f64)>,
+        /// Por qué no suena el tema y desde dónde lo reintenta `play`.
+        failure: Option<(Failed, f64)>,
         /// Del dispositivo con que se armó el tema.
         device_name: Option<String>,
         /// Tasa de bits del tema actual, si es DSD.
@@ -741,6 +751,7 @@ mod linux {
             self.report = None;
             self.ended = None;
             self.busy = None;
+            self.failure = None;
         }
 
         /// Sin ruta y sin reintentos: el tema queda en pausa hasta `play`.
@@ -748,6 +759,14 @@ mod linux {
             self.release();
             eprintln!("motor: DAC ocupado; en pausa a los {at:.1} s");
             self.busy = Some((self.playing.clone(), at));
+        }
+
+        /// El tema no se pudo abrir o dejó de sonar: se declara y queda
+        /// esperando `play`. `at` es donde iba.
+        fn fail(&mut self, stage: Stage, cause: SessionError, at: f64) {
+            let failed = Failed::new(stage, cause);
+            let at = failed.retry_at(at);
+            self.failure = Some((failed, at));
         }
 
         fn set_exclusive(&mut self, choice: &Choice, on: bool) {
@@ -782,6 +801,7 @@ mod linux {
 
         fn load(&mut self, path: &Path, at: f64) {
             self.busy = None;
+            self.failure = None;
             self.locked = false;
             self.playing = path.to_path_buf();
             // Después de un fallo no se hereda nada: sinks nuevos.
@@ -877,6 +897,8 @@ mod linux {
                     Err(e) => {
                         session.stop();
                         eprintln!("motor: no se pudo abrir {}: {e}", path.display());
+                        let cause = SessionError::Decode(DecodeError::Open(e.to_string()));
+                        self.fail(Stage::Open, cause, at);
                         return;
                     }
                 }
@@ -889,6 +911,7 @@ mod linux {
                     Err(e) => {
                         session.stop();
                         eprintln!("motor: no se pudo abrir {}: {e:?}", path.display());
+                        self.fail(Stage::Open, SessionError::Decode(e), at);
                         return;
                     }
                 }
@@ -902,6 +925,8 @@ mod linux {
                 eprintln!("motor: no suena {}: {e:?}", path.display());
                 if session.dac_busy() {
                     self.hold_busy(at);
+                } else {
+                    self.fail(Stage::Open, e, at);
                 }
             } else if at > 0.0 {
                 self.seek(at);
@@ -910,6 +935,11 @@ mod linux {
 
         fn seek(&mut self, seconds: f64) {
             if let Some((_, at)) = &mut self.busy {
+                *at = seconds;
+                return;
+            }
+            // Un salto con el tema fallido cambia desde dónde se reintenta.
+            if let Some((_, at)) = &mut self.failure {
                 *at = seconds;
                 return;
             }
@@ -974,11 +1004,8 @@ mod linux {
                     // Con el DAC ocupado, `play` es volver a intentar.
                     if let Some((path, at)) = self.busy.take() {
                         self.load(&path, at);
-                    } else if let Some((_, _, session)) = &mut self.session
-                        && session.state() == State::Failed
-                    {
+                    } else if let Some((_, at)) = self.failure.take() {
                         // `play` después de un fallo es volver a intentar.
-                        let at = session.position() as f64 / f64::from(self.rate.max(1));
                         let path = self.playing.clone();
                         self.load(&path, at);
                     } else if let Some((_, _, session)) = &mut self.session {
@@ -1026,6 +1053,7 @@ mod linux {
                 Cmd::Stop => {
                     self.ended = None;
                     self.busy = None;
+                    self.failure = None;
                     if let Some((_, _, session)) = &mut self.session {
                         session.stop();
                     }
@@ -1042,6 +1070,7 @@ mod linux {
                 return;
             };
             let mut dirty = std::mem::take(&mut self.dirty);
+            let mut broke = None;
             for event in session.take_events() {
                 dirty = true;
                 eprintln!("motor: {event:?}");
@@ -1056,12 +1085,23 @@ mod linux {
                         }
                     }
                     // La tarjeta pudo irse: la próxima carga vuelve a mirar.
-                    Event::Failed(_) => {
+                    Event::Failed(cause) => {
+                        let at = session.position() as f64 / f64::from(self.rate.max(1));
+                        broke = Some((cause, at));
                         self.registry.refresh();
                         self.relist = true;
                     }
                     Event::Stopped => {}
                 }
+            }
+            // Si ya se declaró al cargar, ese motivo manda.
+            if let Some((cause, at)) = broke
+                && session.state() == State::Failed
+                && self.failure.is_none()
+            {
+                let failed = Failed::new(Stage::Playing, cause);
+                let at = failed.retry_at(at);
+                self.failure = Some((failed, at));
             }
             // El veredicto alimenta al testigo: se pide aunque no cambie.
             if self.ended.is_some_and(|t| t.elapsed() > RELEASE_AFTER_END) {
@@ -1093,11 +1133,13 @@ mod linux {
 
         fn status(&mut self, seq: u64) -> Status {
             let locked = self.volume_locked();
+            let failed_at = self.failure.as_ref().map(|(_, at)| *at);
             match &mut self.session {
                 Some((_, _, session)) => Status {
                     seq,
-                    state: session.state(),
-                    position: session.position() as f64 / f64::from(self.rate.max(1)),
+                    state: failed_at.map_or(session.state(), |_| State::Failed),
+                    position: failed_at
+                        .unwrap_or_else(|| session.position() as f64 / f64::from(self.rate.max(1))),
                     exclusive: session.holds_exclusive(),
                     locked,
                 },
@@ -1142,6 +1184,7 @@ mod linux {
             relist: false,
             playing: PathBuf::new(),
             busy: None,
+            failure: None,
             device_name: None,
             dsd_file: None,
             reconfirm: false,
@@ -1185,6 +1228,10 @@ mod linux {
             published.seq = seq;
             published.beat = Some(Instant::now());
             published.busy = worker.busy.is_some();
+            let failure = worker.failure.as_ref().map(|(failed, _)| failed);
+            if published.failure.as_ref() != failure {
+                published.failure = failure.cloned();
+            }
             if published.report != worker.report {
                 published.report.clone_from(&worker.report);
             }
@@ -1281,6 +1328,7 @@ mod linux {
                 relist: false,
                 playing: PathBuf::new(),
                 busy: None,
+                failure: None,
                 device_name: None,
                 dsd_file: None,
                 reconfirm: false,
@@ -1413,6 +1461,50 @@ mod linux {
             assert_ne!(shown(&worker).level, crate::panel::MEASURING);
             assert_ne!(shown(&worker).detail, failed.detail);
             std::fs::remove_file(path).unwrap();
+        }
+
+        #[test]
+        fn an_open_failure_is_declared_and_play_retries() {
+            let mut worker = worker("missing");
+            let good = wav("missing");
+            let path = good.with_extension("later.wav");
+            worker.handle(Cmd::Load { path: path.clone(), at: 7.0, volume: 1.0 });
+            let status = worker.status(1);
+            assert!(status.state == State::Failed && status.position == 7.0);
+            assert!(worker.failure.is_some());
+            // Un salto cambia desde dónde se reintenta, sin borrar el fallo.
+            worker.handle(Cmd::Seek(3.0));
+            assert!(worker.status(2).position == 3.0);
+            // `play` vuelve a intentar el mismo tema: si sigue sin estar, lo
+            // vuelve a decir.
+            worker.handle(Cmd::Resume);
+            assert!(worker.failure.is_some() && worker.playing == path);
+            worker.handle(Cmd::Stop);
+            assert!(worker.failure.is_none() && worker.status(4).state == State::Idle);
+            std::fs::remove_file(good).unwrap();
+        }
+
+        #[test]
+        fn a_device_failure_keeps_the_place_until_play() {
+            let mut worker = failing_once("declared");
+            let path = wav("declared");
+            worker.handle(Cmd::Load { path: path.clone(), at: 0.0, volume: 1.0 });
+            pump(&mut worker, |state, _| state == State::Failed);
+            let (failed, _) = worker.failure.clone().expect("sin declarar");
+            assert_eq!(failed.retry_at(12.0), 12.0);
+            assert!(worker.status(1).state == State::Failed);
+            worker.handle(Cmd::Resume);
+            assert!(worker.failure.is_none());
+            pump(&mut worker, |_, written| written > 0);
+            std::fs::remove_file(path).unwrap();
+        }
+
+        #[test]
+        fn a_file_failure_while_playing_restarts_from_the_top() {
+            let cause = SessionError::Decode(DecodeError::Seek("x".into()));
+            assert_eq!(Failed::new(Stage::Playing, cause.clone()).retry_at(12.0), 0.0);
+            // Al abrir no se llegó a ningún punto malo: se respeta el pedido.
+            assert_eq!(Failed::new(Stage::Open, cause).retry_at(12.0), 12.0);
         }
 
         #[test]
