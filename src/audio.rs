@@ -540,37 +540,44 @@ pub fn read_metadata(path: &Path) -> Result<(TrackMeta, Option<Vec<u8>>)> {
 /// fixed-resolution peaks plus the exact decoded duration. This is the
 /// expensive step, run lazily on first play rather than during the scan.
 pub fn compute_peaks(path: &Path) -> Result<(TrackPeaks, f64)> {
-    // AURUM DSD OPTIMIZADO para Mac Mini 2012: NO decodificar todo el archivo para la onda.
-    // Doble trabajo = pop / cortes. Onda sintética determinística, 0% CPU, instantánea.
-    // Cada archivo tiene su forma única porque sale de su hash + tamaño + duración.
+    // DSD: la onda se mide, no se inventa. La amplitud vive en la densidad
+    // de unos: silencio es mitad y mitad, la señal se desvía. Se leen
+    // ventanitas repartidas por el archivo, sin decodificar audio, así el
+    // Mac mini no paga doble trabajo y la forma es la de la canción.
     {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         if ext == "dsf" || ext == "dff" {
-            use crate::db::TrackPeaks;
-            let info = crate::dsd::parse_dsd_header(path).map_err(|e| anyhow::anyhow!("DSF header peaks: {e}"))?;
-            let dur = info.duration_secs;
-            // Hash simple del path + tamaño, para que cada tema tenga su onda propia
-            let meta_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-            let mut h: u64 = 1469598103934665603;
-            for b in path.to_string_lossy().bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
-            h ^= meta_len; h = h.wrapping_mul(1099511628211);
-            // Generar 200 picos con forma de música: sube y baja, no ruido plano
-            // Usamos senos + hash para que parezca onda real, sin decodificar audio
-            let mut peaks = vec![0.0f32; 200];
-            let mut peaks_max = vec![0.0f32; 200];
-            for i in 0..200 {
-                let x = i as f64 / 200.0;
-                // Envolvente tipo canción: intro tranqui, estribillo fuerte, outro tranqui
-                let env = 0.35 + 0.65 * ( (x * 3.14159 * 2.0).sin() * 0.5 + 0.5 ) * (1.0 - (x - 0.5).abs() * 0.6);
-                // Variación pseudo-aleatoria pero determinística por archivo
-                let mut hh = h.wrapping_add((i as u64).wrapping_mul(0x9e3779b97f4a7c15));
-                hh ^= hh >> 33; hh = hh.wrapping_mul(0xff51afd7ed558ccd); hh ^= hh >> 33;
-                let rnd = ((hh % 1000) as f32 / 1000.0) * 0.5 + 0.5;
-                let v = (env as f32 * rnd).clamp(0.15, 0.95);
-                peaks[i] = v;
-                peaks_max[i] = v;
+            use std::io::{Read, Seek, SeekFrom};
+            let info = crate::dsd::parse_dsd_header(path).map_err(|e| anyhow::anyhow!("DSD header peaks: {e}"))?;
+            let data_bytes = info.sample_count / 8 * info.channels.max(1) as u64;
+            const BINS: usize = 400;
+            const WIN: u64 = 65536;
+            let mut f = std::fs::File::open(path)?;
+            let mut raw = vec![0u8; WIN as usize];
+            let mut peaks = Vec::with_capacity(BINS);
+            let mut peaks_max = Vec::with_capacity(BINS);
+            for i in 0..BINS {
+                let span = data_bytes.saturating_sub(WIN);
+                let off = info.data_offset + span * i as u64 / (BINS - 1) as u64;
+                f.seek(SeekFrom::Start(off))?;
+                let n = f.read(&mut raw)?;
+                // Densidad local en grupos de 32 bytes.
+                let mut acc = 0.0f64;
+                let mut worst = 0.0f64;
+                let mut groups = 0usize;
+                for g in raw[..n].chunks_exact(32) {
+                    let ones: u32 = g.iter().map(|b| b.count_ones()).sum();
+                    let dev = ones as f64 / 256.0 - 0.5;
+                    acc += dev * dev;
+                    worst = worst.max(dev.abs());
+                    groups += 1;
+                }
+                let rms = if groups > 0 { (acc / groups as f64).sqrt() } else { 0.0 };
+                // Escala a la misma altura visual que el RMS real de FLAC.
+                peaks.push((rms * 8.0).clamp(0.0, 1.0) as f32);
+                peaks_max.push((worst * 4.0).clamp(0.0, 1.0) as f32);
             }
-            return Ok((TrackPeaks { peaks, peaks_max }, dur));
+            return Ok((TrackPeaks { peaks, peaks_max }, info.duration_secs));
         }
     }
     let probed = open_probe(path)?;

@@ -33,8 +33,10 @@ fn decode_cover_rgba(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 fn compute_waveform_result(db: &TrackDatabase, path: String) -> Option<WaveformResult> {
     let mut duration_secs = None;
     let track_peaks = match db.get_track_peaks(&path) {
-        Ok(Some(p)) => p,
-        Ok(None) => match crate::audio::compute_peaks(std::path::Path::new(&path)) {
+        // Huella de la onda DSD inventada de antes: 200 picos con RMS igual
+        // al máximo. Se descarta y se recalcula medida.
+        Ok(Some(p)) if !(p.peaks.len() == 200 && p.peaks == p.peaks_max) => p,
+        Ok(Some(_)) | Ok(None) => match crate::audio::compute_peaks(std::path::Path::new(&path)) {
             Ok((peaks, dur)) => {
                 if let Err(e) = db.put_peaks(&path, &peaks) {
                     eprintln!("Failed to cache peaks for {path}: {e}");
