@@ -51,6 +51,8 @@ pub struct Intent {
     pub dsd_rate: Option<u32>,
     pub depth: SourceDepth,
     pub lossy: bool,
+    /// El origen es float de 64 bits y llega convertido a 32.
+    pub narrowed: bool,
 }
 
 /// De `min` a `max` de a `step`. Con `step` 0 o 1 es continuo.

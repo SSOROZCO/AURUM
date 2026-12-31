@@ -1,7 +1,7 @@
 // src/decode.rs
-//! Decodificación con Symphonia, sin rodio. Entrega bloques en el tipo entero
+//! Decodificación con Symphonia. Entrega bloques en el tipo entero
 //! propio del archivo; solo los códecs con pérdida (y el WAV flotante) salen
-//! en `F32`. Todavía no está conectado a la app.
+//! en `F32`.
 //!
 //! Reglas:
 //! - Entre enteros no hay conversión con pérdida: si una muestra trae más
@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use symphonia::core::audio::{AudioBufferRef, Signal};
 use symphonia::core::codecs::{
-    CODEC_TYPE_AAC, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CODEC_TYPE_NULL,
+    CODEC_TYPE_AAC, CODEC_TYPE_ADPCM_IMA_WAV, CODEC_TYPE_ADPCM_MS, CODEC_TYPE_PCM_ALAW,
+    CODEC_TYPE_PCM_F64LE, CODEC_TYPE_PCM_MULAW, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CODEC_TYPE_NULL,
     CODEC_TYPE_PCM_F32LE, CODEC_TYPE_PCM_S16BE, CODEC_TYPE_PCM_S16LE, CODEC_TYPE_PCM_S24BE,
     CODEC_TYPE_PCM_S24LE, CODEC_TYPE_PCM_S32BE, CODEC_TYPE_PCM_S32LE, CODEC_TYPE_PCM_U8,
     CODEC_TYPE_VORBIS, CodecParameters, Decoder, DecoderOptions,
@@ -104,6 +105,8 @@ pub struct StreamInfo {
     pub lossy: bool,
     /// El códec solo entrega flotante: las muestras no son las del origen.
     pub through_float: bool,
+    /// Float de 64 bits en el archivo, entregado en 32.
+    pub narrowed: bool,
     /// `None` si el contenedor no lo dice. En un MP3 sin cabecera Xing,
     /// Symphonia lo estima.
     pub total_frames: Option<u64>,
@@ -188,6 +191,7 @@ impl Buffers {
                 exact(low)?;
             }
             (AudioBufferRef::F32(b), Layout::F32) => each!(b, |v| self.f32.push(v)),
+            (AudioBufferRef::F64(b), Layout::F32) => each!(b, |v| self.f32.push(v as f32)),
             _ => {
                 return Err(DecodeError::Unsupported(
                     "el decodificador entregó un tipo de muestra inesperado".into(),
@@ -241,7 +245,16 @@ fn describe_codec(p: &CodecParameters) -> Result<(SourceDepth, Layout, bool), De
         CODEC_TYPE_PCM_S16LE | CODEC_TYPE_PCM_S16BE => pcm(Layout::S16, 16),
         CODEC_TYPE_PCM_S24LE | CODEC_TYPE_PCM_S24BE => pcm(Layout::S24, 24),
         CODEC_TYPE_PCM_S32LE | CODEC_TYPE_PCM_S32BE => pcm(Layout::S32, 32),
-        CODEC_TYPE_PCM_F32LE => Ok((SourceDepth::Float(32), Layout::F32, false)),
+        // El de 64 se convierte a 32: lo declara `narrowed`.
+        CODEC_TYPE_PCM_F32LE | CODEC_TYPE_PCM_F64LE => {
+            Ok((SourceDepth::Float(32), Layout::F32, false))
+        }
+        // Con nombre, para que la pantalla diga qué no se admite.
+        CODEC_TYPE_ADPCM_MS | CODEC_TYPE_ADPCM_IMA_WAV => {
+            Err(DecodeError::Unsupported("ADPCM".into()))
+        }
+        CODEC_TYPE_PCM_ALAW => Err(DecodeError::Unsupported("A-law".into())),
+        CODEC_TYPE_PCM_MULAW => Err(DecodeError::Unsupported("µ-law".into())),
         CODEC_TYPE_FLAC => integer(p.bits_per_sample.ok_or_else(unknown)?),
         // La profundidad de ALAC está en el sexto byte de su "magic cookie".
         CODEC_TYPE_ALAC => {
@@ -329,6 +342,7 @@ impl TrackDecoder {
                 depth,
                 lossy,
                 through_float: lossy,
+                narrowed: params.codec == CODEC_TYPE_PCM_F64LE,
                 total_frames: None,
             },
             layout,
@@ -369,6 +383,7 @@ impl TrackDecoder {
             dsd_rate: None,
             depth: self.info.depth,
             lossy: self.info.lossy,
+            narrowed: self.info.narrowed,
         }
     }
 
@@ -725,6 +740,56 @@ mod tests {
             Some(SourceBlock::F32(got)) => assert_eq!(got, floats),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn wav_f64_is_converted_and_flagged() {
+        let doubles = [0.5f64, -1.0, 0.25, 0.1];
+        let data: Vec<u8> = doubles.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let file = Temp::new("f64.wav", &wav(3, 64, &data));
+        let mut d = TrackDecoder::open(&file.0).unwrap();
+        assert!(d.info().narrowed && d.intent().narrowed);
+        assert_eq!(d.info().depth, SourceDepth::Float(32));
+        match d.next_block().unwrap() {
+            Some(SourceBlock::F32(got)) => assert_eq!(got, doubles.map(|v| v as f32)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn unsupported_wav_variants_are_named_in_both_languages() {
+        // Etiqueta WAV, bits y nombre: A-law y µ-law.
+        for (tag, name) in [(6u16, "A-law"), (7, "µ-law")] {
+            // Symphonia pide el `fmt ` de 18 bytes, con la extensión vacía.
+            let mut bytes = wav(tag, 8, &[0; 64]);
+            bytes[4] += 2;
+            bytes[16] = 18;
+            bytes.splice(36..36, [0, 0]);
+            let file = Temp::new(&format!("{tag}.wav"), &bytes);
+            let error = TrackDecoder::open(&file.0).unwrap_err();
+            assert_eq!(error.describe(Lang::Es), format!("formato no admitido: {name}"));
+            assert_eq!(error.describe(Lang::En), format!("unsupported format: {name}"));
+        }
+        // IMA ADPCM necesita la extensión de `fmt ` con muestras por bloque.
+        let mut adpcm = b"RIFF".to_vec();
+        adpcm.extend((40u32 + 1_024).to_le_bytes());
+        adpcm.extend(b"WAVEfmt ");
+        adpcm.extend(20u32.to_le_bytes());
+        for v in [0x11u16, 2] {
+            adpcm.extend(v.to_le_bytes());
+        }
+        adpcm.extend(RATE.to_le_bytes());
+        adpcm.extend((RATE * 512 / 505).to_le_bytes());
+        for v in [512u16, 4, 2, 505] {
+            adpcm.extend(v.to_le_bytes());
+        }
+        adpcm.extend(b"data");
+        adpcm.extend(1_024u32.to_le_bytes());
+        adpcm.extend([0; 1_024]);
+        let file = Temp::new("adpcm.wav", &adpcm);
+        let error = TrackDecoder::open(&file.0).unwrap_err();
+        assert_eq!(error.describe(Lang::Es), "formato no admitido: ADPCM");
+        assert_eq!(error.describe(Lang::En), "unsupported format: ADPCM");
     }
 
     #[test]

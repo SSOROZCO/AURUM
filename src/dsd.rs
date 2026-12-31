@@ -303,7 +303,6 @@ impl DsdReader {
 }
 
 use std::collections::VecDeque;
-use rodio::Source;
 
 #[path = "criba.rs"]
 mod criba;
@@ -429,14 +428,15 @@ impl Iterator for DsdStream {
     }
 }
 
-impl Source for DsdStream {
-    fn current_span_len(&self) -> Option<usize> { None }
-    fn channels(&self) -> std::num::NonZero<u16> { std::num::NonZero::new(2).unwrap() }
-    fn sample_rate(&self) -> std::num::NonZero<u32> { std::num::NonZero::new(self.info.out_sample_rate as u32).unwrap() }
-    fn total_duration(&self) -> Option<std::time::Duration> {
-        Some(std::time::Duration::from_secs_f64(self.info.duration_secs))
+impl DsdStream {
+    /// Tasa del PCM que entrega CRIBA; siempre estéreo.
+    pub fn sample_rate(&self) -> u32 { self.info.out_sample_rate as u32 }
+
+    pub fn total_duration(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f64(self.info.duration_secs)
     }
-    fn try_seek(&mut self, pos: std::time::Duration) -> Result<(), rodio::source::SeekError> {
+
+    pub fn try_seek(&mut self, pos: std::time::Duration) -> std::io::Result<()> {
         let secs = pos.as_secs_f64().min(self.info.duration_secs);
         let byte = (secs * self.info.sample_rate as f64 / 8.0) as u64;
         let total_bytes = self.info.sample_count / 8;
@@ -447,8 +447,7 @@ impl Source for DsdStream {
             let bs = self.info.block_size as u64;
             self.info.data_offset + (byte / bs) * bs * 2
         };
-        self.file.seek(SeekFrom::Start(offset))
-            .map_err(|_| rodio::source::SeekError::NotSupported { underlying_source: "DSD seek" })?;
+        self.file.seek(SeekFrom::Start(offset))?;
         self.block_len = 0;
         if self.info.is_dff {
             self.block_pos = 0;

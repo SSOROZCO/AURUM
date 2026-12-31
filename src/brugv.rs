@@ -1,13 +1,8 @@
 // Resampler polifasico racional L/M (Kaiser beta 12.3, ~120 dB).
-// Reemplaza la interpolacion lineal de rodio en el camino PCM.
 // Misma receta de tabla que la etapa FIR de CRIBA.
-use rodio::source::SeekError;
-use rodio::Source;
 use std::collections::VecDeque;
 use std::f64::consts::PI;
-use std::num::NonZero;
 use std::sync::Arc;
-use std::time::Duration;
 
 fn i0(x: f64) -> f64 {
     let (mut sum, mut term, mut k) = (1.0f64, 1.0f64, 1.0f64);
@@ -102,77 +97,5 @@ impl Core {
             self.queue.push_back(acc);
             self.out_n += 1;
         }
-    }
-}
-
-pub struct BrugvSource<I> {
-    input: I,
-    cores: Vec<Core>,
-    channels: NonZero<u16>,
-    fout: NonZero<u32>,
-    out_queue: VecDeque<f32>,
-    flushed: usize,
-    done: bool,
-    frame: Vec<f32>,
-}
-impl<I: Source<Item = f32>> BrugvSource<I> {
-    pub fn new(input: I, fout: u32) -> Self {
-        let channels = input.channels();
-        let fin = input.sample_rate().get();
-        let first = Core::new(fin, fout);
-        let mut cores: Vec<Core> = (1..channels.get()).map(|_| Core::share_from(&first)).collect();
-        cores.push(first);
-        Self { input, cores, channels, fout: NonZero::new(fout).unwrap(),
-               out_queue: VecDeque::new(), flushed: 0, done: false, frame: Vec::new() }
-    }
-    fn fill(&mut self) {
-        while self.out_queue.is_empty() && !self.done {
-            // una trama de entrada
-            self.frame.clear();
-            for _ in 0..self.cores.len() {
-                match self.input.next() {
-                    Some(s) => self.frame.push(s),
-                    None => break,
-                }
-            }
-            if self.frame.len() < self.cores.len() {
-                // fin de pista: vaciar la cola del filtro con ceros
-                self.flushed += 1;
-                if self.flushed > self.cores[0].taps { self.done = true; break; }
-                self.frame.clear();
-                self.frame.resize(self.cores.len(), 0.0);
-            }
-            for i in 0..self.cores.len() {
-                let s = self.frame[i];
-                self.cores[i].push(s);
-            }
-            // tramas de salida disponibles (todos los canales a la par)
-            while self.cores.iter().all(|c| !c.queue.is_empty()) {
-                for core in self.cores.iter_mut() {
-                    self.out_queue.push_back(core.queue.pop_front().unwrap());
-                }
-            }
-        }
-    }
-}
-impl<I: Source<Item = f32>> Iterator for BrugvSource<I> {
-    type Item = f32;
-    fn next(&mut self) -> Option<f32> {
-        if self.out_queue.is_empty() { self.fill(); }
-        self.out_queue.pop_front()
-    }
-}
-impl<I: Source<Item = f32>> Source for BrugvSource<I> {
-    fn current_span_len(&self) -> Option<usize> { None }
-    fn channels(&self) -> NonZero<u16> { self.channels }
-    fn sample_rate(&self) -> NonZero<u32> { self.fout }
-    fn total_duration(&self) -> Option<Duration> { self.input.total_duration() }
-    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
-        self.input.try_seek(pos)?;
-        for core in self.cores.iter_mut() { core.reset(); }
-        self.out_queue.clear();
-        self.flushed = 0;
-        self.done = false;
-        Ok(())
     }
 }

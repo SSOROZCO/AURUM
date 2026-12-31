@@ -1,13 +1,11 @@
 // src/player.rs
-//! La costura entre la app y el audio. Sin `AURUM_ENGINE=1` es rodio tal cual;
-//! con la variable, un hilo dueño de la `Session` y no se abre nada de rodio.
+//! La costura entre la app y el audio: un hilo dueño de la `Session`.
 //!
-//! `load` en el motor nuevo no abre nada: el tema queda armado hasta `play`.
+//! `load` en BYLGJA no abre nada: el tema queda armado hasta `play`.
 //! Así restaurar el estado al arrancar no suena ni toma el dispositivo.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -94,7 +92,8 @@ fn is_shared(report: &Report) -> bool {
     report.verdict.reasons().contains(&Reason::SharedServer)
 }
 
-pub struct Remote {
+/// La salida de audio: BYLGJA, visto desde la interfaz.
+pub struct Bylgja {
     commands: Sender<(u64, Cmd)>,
     status: Arc<Mutex<Status>>,
     thread: RefCell<Option<JoinHandle<()>>>,
@@ -114,7 +113,7 @@ pub struct Remote {
     released: Cell<bool>,
 }
 
-impl Remote {
+impl Bylgja {
     pub fn spawn(profiles: PathBuf, dsd_rate: u32) -> Self {
         let (commands, orders) = channel();
         let status = Arc::new(Mutex::new(Status::default()));
@@ -155,7 +154,7 @@ impl Remote {
         self.sent.set(self.sent.get() + 1);
         self.wanted.set(wanted);
         if self.commands.send((self.sent.get(), command)).is_err() {
-            eprintln!("motor: el hilo de audio murió; reiniciá AURUM");
+            eprintln!("BYLGJA: el hilo de audio murió; reinicie AURUM");
         }
     }
 
@@ -164,7 +163,7 @@ impl Remote {
         *self.armed.borrow_mut() = Some((path.to_path_buf(), 0.0));
     }
 
-    fn play(&self) {
+    pub fn play(&self) {
         self.released.set(false);
         let armed = self.armed.borrow_mut().take();
         match armed {
@@ -179,7 +178,7 @@ impl Remote {
         }
     }
 
-    fn pause(&self) {
+    pub fn pause(&self) {
         if self.armed.borrow().is_none() {
             let (state, at) = self.now();
             if state == State::Playing {
@@ -197,7 +196,31 @@ impl Remote {
         self.stopping.set(true);
     }
 
-    fn seek(&self, seconds: f64) {
+    pub fn is_paused(&self) -> bool {
+        matches!(self.now().0, State::Paused | State::Idle | State::Failed)
+    }
+
+    /// Un tema fallido cuenta como vacío y en pausa: no avanza solo al
+    /// siguiente.
+    pub fn empty(&self) -> bool {
+        matches!(self.now().0, State::Ended | State::Idle | State::Failed)
+    }
+
+    pub fn get_pos(&self) -> Duration {
+        Duration::from_secs_f64(self.now().1.max(0.0))
+    }
+
+    /// Qué sigue abierto en pausa.
+    pub fn held(&self) -> Held {
+        match (self.now().0, self.panel()) {
+            (State::Paused, Panel::Report(report)) if is_shared(&report) => Held::Stream,
+            (State::Paused, Panel::Report(_)) => Held::Device,
+            _ => Held::No,
+        }
+    }
+
+    pub fn seek(&self, to: Duration) {
+        let seconds = to.as_secs_f64();
         if let Some((_, at)) = &mut *self.armed.borrow_mut() {
             *at = seconds;
             return;
@@ -262,7 +285,7 @@ impl Remote {
             && self.status.lock().unwrap_or_else(PoisonError::into_inner).locked
     }
 
-    fn set_volume(&self, volume: f32) {
+    pub fn set_volume(&self, volume: f32) {
         // Ninguna vía lo mueve con la ruta bloqueada.
         if self.volume_locked() {
             return;
@@ -272,7 +295,7 @@ impl Remote {
         let _ = self.commands.send((self.sent.get(), Cmd::Volume(volume)));
     }
 
-    fn panel(&self) -> Panel {
+    pub fn panel(&self) -> Panel {
         if self.armed.borrow().is_none() && self.stalled() {
             return Panel::Stalled;
         }
@@ -298,7 +321,8 @@ impl Remote {
         )
     }
 
-    fn shutdown(&self) {
+    /// Al cerrar: espera a que el hilo suelte el dispositivo.
+    pub fn shutdown(&self) {
         let _ = self.commands.send((self.sent.get(), Cmd::Quit));
         // Un hilo trabado no se espera: cerrar la app lo suelta todo.
         let stalled = self.stalled();
@@ -306,143 +330,12 @@ impl Remote {
             && !stalled
             && thread.join().is_err()
         {
-            eprintln!("motor: el hilo de audio terminó con pánico");
+            eprintln!("BYLGJA: el hilo de audio terminó con pánico");
         }
     }
 }
 
-/// Lo que `app.rs` usa de la salida de audio.
-pub enum Output {
-    Rodio(Rc<rodio::Player>),
-    Engine(Remote),
-}
-
-impl Output {
-    pub fn engine(&self) -> Option<&Remote> {
-        match self {
-            Self::Engine(remote) => Some(remote),
-            Self::Rodio(_) => None,
-        }
-    }
-
-    pub fn append<S: rodio::Source + Send + 'static>(&self, source: S) {
-        if let Self::Rodio(player) = self {
-            player.append(source);
-        }
-    }
-
-    pub fn clear(&self) {
-        if let Self::Rodio(player) = self {
-            player.clear();
-        }
-    }
-
-    pub fn stop(&self) {
-        match self {
-            Self::Rodio(player) => player.stop(),
-            Self::Engine(remote) => remote.stop(),
-        }
-    }
-
-    pub fn play(&self) {
-        match self {
-            Self::Rodio(player) => player.play(),
-            Self::Engine(remote) => remote.play(),
-        }
-    }
-
-    pub fn pause(&self) {
-        match self {
-            Self::Rodio(player) => player.pause(),
-            Self::Engine(remote) => remote.pause(),
-        }
-    }
-
-    pub fn is_paused(&self) -> bool {
-        match self {
-            Self::Rodio(player) => player.is_paused(),
-            Self::Engine(remote) => {
-                matches!(remote.now().0, State::Paused | State::Idle | State::Failed)
-            }
-        }
-    }
-
-    /// En el motor, un tema fallido cuenta como vacío y en pausa: no avanza
-    /// solo al siguiente.
-    pub fn empty(&self) -> bool {
-        match self {
-            Self::Rodio(player) => player.empty(),
-            Self::Engine(remote) => {
-                matches!(remote.now().0, State::Ended | State::Idle | State::Failed)
-            }
-        }
-    }
-
-    pub fn get_pos(&self) -> Duration {
-        match self {
-            Self::Rodio(player) => player.get_pos(),
-            Self::Engine(remote) => Duration::from_secs_f64(remote.now().1.max(0.0)),
-        }
-    }
-
-    pub fn try_seek(&self, to: Duration) -> Result<(), String> {
-        match self {
-            Self::Rodio(player) => player.try_seek(to).map_err(|e| e.to_string()),
-            Self::Engine(remote) => {
-                remote.seek(to.as_secs_f64());
-                Ok(())
-            }
-        }
-    }
-
-    pub fn set_volume(&self, volume: f32) {
-        match self {
-            Self::Rodio(player) => player.set_volume(volume),
-            Self::Engine(remote) => remote.set_volume(volume),
-        }
-    }
-
-    /// Con rodio no se mide: no se muestra nada.
-    pub fn panel(&self) -> Panel {
-        match self {
-            Self::Rodio(_) => Panel::Hidden,
-            Self::Engine(remote) => remote.panel(),
-        }
-    }
-
-    /// Qué sigue abierto en pausa.
-    pub fn held(&self) -> Held {
-        let Self::Engine(remote) = self else { return Held::No };
-        match (remote.now().0, remote.panel()) {
-            (State::Paused, Panel::Report(report)) if is_shared(&report) => Held::Stream,
-            (State::Paused, Panel::Report(_)) => Held::Device,
-            _ => Held::No,
-        }
-    }
-
-    pub fn holds_exclusive(&self) -> bool {
-        self.engine().is_some_and(Remote::holds_exclusive)
-    }
-
-    pub fn volume_locked(&self) -> bool {
-        self.engine().is_some_and(Remote::volume_locked)
-    }
-
-    pub fn release_device(&self) {
-        if let Self::Engine(remote) = self {
-            remote.release_device();
-        }
-    }
-
-    /// Al cerrar: espera a que el hilo suelte el dispositivo.
-    pub fn shutdown(&self) {
-        if let Self::Engine(remote) = self {
-            remote.shutdown();
-        }
-    }
-}
-
-/// La misma ganancia lineal que rodio, en dB.
+/// Ganancia lineal a dB.
 fn decibels(volume: f32) -> f64 {
     if volume <= 0.0 { f64::NEG_INFINITY } else { 20.0 * f64::from(volume).log10() }
 }
@@ -475,26 +368,10 @@ fn choose(cards: &[(&str, bool, bool)], wanted: Option<&str>) -> Option<usize> {
         .or_else(|| cards.iter().position(|c| c.2))
 }
 
-#[cfg(not(target_os = "linux"))]
-fn run(
-    _: Receiver<(u64, Cmd)>,
-    _: Arc<Mutex<Status>>,
-    _: Arc<Mutex<Published>>,
-    _: Arc<Mutex<Devices>>,
-    _: PathBuf,
-    _: u32,
-) {
-    eprintln!("motor: solo existe en Linux");
-}
-
-#[cfg(target_os = "linux")]
 use linux::run;
 
-#[cfg(target_os = "linux")]
 mod linux {
     use std::sync::mpsc::RecvTimeoutError;
-
-    use rodio::Source as _;
 
     use super::*;
     use crate::alsa_sink::AlsaSink;
@@ -549,8 +426,8 @@ mod linux {
         fn open(path: &Path, out_rate: u32) -> std::io::Result<Self> {
             let native = parse_dsd_header(path)?.sample_rate as u32;
             let stream = DsdStream::open(path, out_rate)?;
-            let rate = stream.sample_rate().get();
-            let seconds = stream.total_duration().unwrap_or_default().as_secs_f64();
+            let rate = stream.sample_rate();
+            let seconds = stream.total_duration().as_secs_f64();
             Ok(Self {
                 path: path.to_path_buf(),
                 stream,
@@ -575,6 +452,7 @@ mod linux {
                 dsd_rate: Some(self.native),
                 depth: SourceDepth::Float(32),
                 lossy: false,
+                narrowed: false,
             }
         }
         fn total_frames(&self) -> Option<u64> {
@@ -733,7 +611,7 @@ mod linux {
                     .store
                     .as_ref()?
                     .load_for(ident)
-                    .map_err(|e| eprintln!("motor: no se pudo leer el perfil: {e}"))
+                    .map_err(|e| eprintln!("BYLGJA: no se pudo leer el perfil: {e}"))
                     .ok()?;
                 Some(OptIn {
                     exclusive: profile.exclusive,
@@ -757,7 +635,7 @@ mod linux {
         /// Sin ruta y sin reintentos: el tema queda en pausa hasta `play`.
         fn hold_busy(&mut self, at: f64) {
             self.release();
-            eprintln!("motor: DAC ocupado; en pausa a los {at:.1} s");
+            eprintln!("BYLGJA: DAC ocupado; en pausa a los {at:.1} s");
             self.busy = Some((self.playing.clone(), at));
         }
 
@@ -777,20 +655,20 @@ mod linux {
             let rows = self.rows();
             let present: Vec<&Choice> = rows.iter().map(|r| &r.choice).collect();
             let Some(i) = selector::find(&present, choice) else {
-                eprintln!("motor: no se guardó el opt-in: el dispositivo no está");
+                eprintln!("BYLGJA: no se guardó el opt-in: el dispositivo no está");
                 self.fault = Some(Fault::DeviceMissing);
                 return;
             };
             let ident = &self.registry.devices()[i].output.ident;
             let Some(store) = &self.store else {
-                eprintln!("motor: no se guardó el opt-in: no hay perfiles");
+                eprintln!("BYLGJA: no se guardó el opt-in: no hay perfiles");
                 self.fault = Some(Fault::ProfilesUnavailable);
                 return;
             };
             match store.set_exclusive(ident, on) {
                 Ok(()) => self.reconfirm = false,
                 Err(e) => {
-                    eprintln!("motor: no se guardó el opt-in: {e}");
+                    eprintln!("BYLGJA: no se guardó el opt-in: {e}");
                     self.fault = Some(match ident.serial {
                         Serial::Unreadable(_) => Fault::SerialUnreadable,
                         _ => Fault::Save(e.to_string()),
@@ -841,18 +719,18 @@ mod linux {
                             .and_then(|r| Ok((r, store.load_for(&entry.output.ident)?.0)));
                         match found {
                             Ok((route, profile)) => {
-                                eprintln!("motor: identidad {:?}", route.identity);
+                                eprintln!("BYLGJA: identidad {:?}", route.identity);
                                 self.reconfirm = route.identity.reconfirm_exclusive;
                                 policy = route.policy;
                                 if let Some(known) = entry.output.caps(&profile) {
                                     caps = known;
                                 }
                             }
-                            Err(e) => eprintln!("motor: sin perfil, va compartido: {e}"),
+                            Err(e) => eprintln!("BYLGJA: sin perfil, va compartido: {e}"),
                         }
                     }
                 }
-                None => eprintln!("motor: no hay dispositivo elegible (elegido {:?})", self.wanted),
+                None => eprintln!("BYLGJA: no hay dispositivo elegible (elegido {:?})", self.wanted),
             }
 
             let same = matches!(&self.session, Some((h, n, _)) if *h == hw && *n == node);
@@ -861,7 +739,7 @@ mod linux {
                 self.session = None;
                 let measured = if node.is_some() { hw.clone() } else { DevicePath(UNMEASURED.into()) };
                 eprintln!(
-                    "motor: dispositivo {} nodo {node:?} exclusivo {}",
+                    "BYLGJA: dispositivo {} nodo {node:?} exclusivo {}",
                     hw.0, policy.exclusive
                 );
                 let engine = (self.engines)(hw.clone(), measured, node.clone());
@@ -882,13 +760,13 @@ mod linux {
                         let played = session.play_source(source, &caps, &policy);
                         match session.attempt().map(|a| (a.rung, a.rate)) {
                             Some((RungId::Native, hz)) => {
-                                eprintln!("motor: DSD {native} Hz nativo a {hz} Hz")
+                                eprintln!("BYLGJA: DSD {native} Hz nativo a {hz} Hz")
                             }
                             Some((RungId::Dop, hz)) => {
-                                eprintln!("motor: DSD {native} Hz por DoP a {hz} Hz")
+                                eprintln!("BYLGJA: DSD {native} Hz por DoP a {hz} Hz")
                             }
                             Some(_) => eprintln!(
-                                "motor: DSD {native} Hz convertido a PCM {pcm} Hz por CRIBA"
+                                "BYLGJA: DSD {native} Hz convertido a PCM {pcm} Hz por CRIBA"
                             ),
                             None => {}
                         }
@@ -896,7 +774,7 @@ mod linux {
                     }
                     Err(e) => {
                         session.stop();
-                        eprintln!("motor: no se pudo abrir {}: {e}", path.display());
+                        eprintln!("BYLGJA: no se pudo abrir {}: {e}", path.display());
                         let cause = SessionError::Decode(DecodeError::Open(e.to_string()));
                         self.fail(Stage::Open, cause, at);
                         return;
@@ -910,7 +788,7 @@ mod linux {
                     }
                     Err(e) => {
                         session.stop();
-                        eprintln!("motor: no se pudo abrir {}: {e:?}", path.display());
+                        eprintln!("BYLGJA: no se pudo abrir {}: {e:?}", path.display());
                         self.fail(Stage::Open, SessionError::Decode(e), at);
                         return;
                     }
@@ -922,7 +800,7 @@ mod linux {
             }
             self.locked = played.is_ok() && locks(session.attempt().map(|a| a.rung), self.volume);
             if let Err(e) = played {
-                eprintln!("motor: no suena {}: {e:?}", path.display());
+                eprintln!("BYLGJA: no suena {}: {e:?}", path.display());
                 if session.dac_busy() {
                     self.hold_busy(at);
                 } else {
@@ -947,7 +825,7 @@ mod linux {
             let frame = (seconds * f64::from(self.rate)) as u64;
             let frame = session.duration().map_or(frame, |total| frame.min(total));
             if let Err(e) = session.seek(frame) {
-                eprintln!("motor: no se pudo saltar: {e:?}");
+                eprintln!("BYLGJA: no se pudo saltar: {e:?}");
                 if session.dac_busy() {
                     self.hold_busy(seconds);
                 }
@@ -995,8 +873,8 @@ mod linux {
                             "el dispositivo sigue tomado"
                         };
                         match session.pause() {
-                            Ok(()) => eprintln!("motor: en pausa, {held}"),
-                            Err(e) => eprintln!("motor: no se pudo pausar: {e:?}"),
+                            Ok(()) => eprintln!("BYLGJA: en pausa, {held}"),
+                            Err(e) => eprintln!("BYLGJA: no se pudo pausar: {e:?}"),
                         }
                     }
                 }
@@ -1010,15 +888,15 @@ mod linux {
                         self.load(&path, at);
                     } else if let Some((_, _, session)) = &mut self.session {
                         match session.resume() {
-                            Ok(()) => eprintln!("motor: sigue"),
-                            Err(e) => eprintln!("motor: no se pudo seguir: {e:?}"),
+                            Ok(()) => eprintln!("BYLGJA: sigue"),
+                            Err(e) => eprintln!("BYLGJA: no se pudo seguir: {e:?}"),
                         }
                     }
                 }
                 Cmd::Release => {
                     self.release();
                     self.relist = true;
-                    eprintln!("motor: dispositivo liberado a pedido");
+                    eprintln!("BYLGJA: dispositivo liberado a pedido");
                 }
                 Cmd::Devices => {
                     self.fault = None;
@@ -1073,15 +951,15 @@ mod linux {
             let mut broke = None;
             for event in session.take_events() {
                 dirty = true;
-                eprintln!("motor: {event:?}");
+                eprintln!("BYLGJA: {event:?}");
                 match event {
                     Event::NaturalEnd => {
                         self.ended = Some(Instant::now());
-                        eprintln!("motor: {:?}", session.stats());
+                        eprintln!("BYLGJA: {:?}", session.stats());
                     }
                     Event::Started(_) => {
                         if let Some(fallback) = session.resample_fallback() {
-                            eprintln!("motor: {}", fallback.describe(Lang::Es));
+                            eprintln!("BYLGJA: {}", fallback.describe(Lang::Es));
                         }
                     }
                     // La tarjeta pudo irse: la próxima carga vuelve a mirar.
@@ -1115,7 +993,7 @@ mod linux {
                 let verdict = session.verdict();
                 let key = log_key(&verdict);
                 if self.logged.as_ref() != Some(&key) {
-                    eprintln!("motor: veredicto\n{}", verdict.render(Lang::Es));
+                    eprintln!("BYLGJA: veredicto\n{}", verdict.render(Lang::Es));
                     self.logged = Some(key);
                 }
                 self.report = Some(Report {
@@ -1166,7 +1044,7 @@ mod linux {
         dsd_rate: u32,
     ) {
         let store = ProfileStore::open(&profiles)
-            .map_err(|e| eprintln!("motor: sin perfiles, todo va compartido: {e}"))
+            .map_err(|e| eprintln!("BYLGJA: sin perfiles, todo va compartido: {e}"))
             .ok();
         let mut worker = Worker {
             registry: Registry::system(),
@@ -1650,11 +1528,11 @@ mod tests {
     }
 
     /// Sin hilo: el test hace de motor.
-    fn remote(playing: &str, at: f64) -> (Remote, Receiver<(u64, Cmd)>) {
+    fn remote(playing: &str, at: f64) -> (Bylgja, Receiver<(u64, Cmd)>) {
         let (commands, orders) = channel();
         let status =
             Status { seq: 0, state: State::Playing, position: at, exclusive: true, locked: false };
-        let remote = Remote {
+        let remote = Bylgja {
             commands,
             status: Arc::new(Mutex::new(status)),
             thread: RefCell::new(None),

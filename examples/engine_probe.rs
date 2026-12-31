@@ -201,6 +201,7 @@ mod linux {
             dsd_rate: None,
             depth: SourceDepth::Integer(24),
             lossy: false,
+            narrowed: false,
         };
         let policy = Policy {
             exclusive: true,

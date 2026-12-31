@@ -1,10 +1,9 @@
-use rodio::Source;
 use crate::panel::{self, Panel};
 use crate::db::{PlayerState, TrackDatabase};
 use crate::i18n::{self, Lang};
 use crate::library::LibraryController;
 use crate::mpris::{MprisControls, MprisTrackInfo};
-use crate::player::{Held, Output};
+use crate::player::{Bylgja, Held};
 use crate::selector::{self, Devices, Fault};
 use crate::state::{RepeatMode, WaveformResult, POLL_INTERVAL_MS, SAVE_INTERVAL_TICKS};
 use crate::track_list::TrackListController;
@@ -77,7 +76,7 @@ fn compute_waveform_result(db: &TrackDatabase, path: String) -> Option<WaveformR
 pub struct App {
     pub weak: slint::Weak<AppWindow>,
     pub track_list: Rc<TrackListController>,
-    pub sink: Output,
+    pub sink: Bylgja,
     pub output_rate: u32,
     pub db: Arc<TrackDatabase>,
     media_controls: RefCell<MprisControls>,
@@ -110,7 +109,7 @@ impl App {
     pub fn build(
         window: &AppWindow,
         track_list: Rc<TrackListController>,
-        sink: Output,
+        sink: Bylgja,
         db: Arc<TrackDatabase>,
         last_folder: PathBuf,
         output_rate: u32,
@@ -184,103 +183,14 @@ impl App {
     }
 
     /// Load a track into the audio player and update NowPlaying globals.
-    fn load_track(&self, entry: &TrackEntry) -> bool {
-        // AURUM AISLAMIENTO v1.0.1: Slix original y DSD aislados.
-        // Al cambiar de tema, DSD se apaga por completo.
-        // FLAC/MP3 no heredan sample rate, FIR, ni estado del DSD anterior.
-        // Motor nuevo: el tema queda armado hasta `play`; el anterior sigue.
-        if let Some(engine) = self.sink.engine() {
-            engine.load(std::path::Path::new(entry.path.as_str()));
-            return self.show_track(entry);
-        }
-        self.sink.stop();
-        self.sink.clear();
-        let path_str = entry.path.as_str();
-        // AURUM DSD streaming como VLC: no convierte todo antes, decodifica mientras suena.
-        let lower = path_str.to_lowercase();
-        if lower.ends_with(".dsf") || lower.ends_with(".dff") {
-            match crate::dsd::DsdStream::open(std::path::Path::new(path_str), self.output_rate) {
-                Ok(stream) => {
-                    // AURUM: DSD ya sale a 48kHz desde dsd.rs, el mixer nunca ve 176.4kHz
-                    if self.output_rate == 48000 || self.output_rate == 88200 {
-                        self.sink.append(stream);
-                    } else {
-                        // BRUGV sube el DSD (48 o 88.2 kHz de CRIBA) a la tasa del DAC
-                        self.sink.append(crate::brugv::BrugvSource::new(stream, self.output_rate));
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Failed DSD stream {path_str}: {e}");
-                    return false;
-                }
-            }
-            // Saltar el Decoder normal, ir directo a actualizar NowPlaying abajo
-            // Usamos un truco: marcamos que ya cargamos y seguimos después del match
-            // Para no duplicar código, hacemos return temprano con el tail duplicado abajo
-            // En realidad seguimos: ponemos un flag y salteamos el match con if/else
-            // Simplificado: retornamos true después de actualizar NowPlaying en el bloque de abajo
-            // -- este camino usa el mismo tail que el resto, ver abajo --
-            // Para lograrlo, envolvemos el resto en un bloque: lo hacemos con goto simulado
-            // Aquí simplemente seguimos al tail común usando una etiqueta manual:
-            // (Rust no tiene goto, así que duplicamos el tail mínimo)
-            self.current_peaks.borrow_mut().clear();
-            self.current_peaks_max.borrow_mut().clear();
-            *self.last_waveform_width.borrow_mut() = 0;
-            let window = self.window();
-            let np = window.global::<NowPlaying>();
-            np.set_path(entry.path.clone());
-            np.set_artist(entry.artist.clone());
-            np.set_title(entry.title.clone());
-            np.set_duration_secs(entry.duration_secs);
-            np.set_total_time_text(SharedString::from(format_duration_secs(entry.duration_secs as f64)));
-            let meta = self.db.get_track_meta(path_str).ok().flatten();
-            let (format, _rate, channels) = tech_labels(path_str, meta.as_ref(), self.lang());
-            // Badge DSD: tasa real de salida del dispositivo, no la guardada en la base
-            let rate = if self.output_rate % 1000 == 0 {
-                format!("{} kHz", self.output_rate / 1000)
-            } else {
-                format!("{:.1} kHz", self.output_rate as f64 / 1000.0)
-            };
-            np.set_format_text(SharedString::from(format));
-            np.set_sample_rate_text(SharedString::from(rate));
-            np.set_channels_text(SharedString::from(channels));
-            np.set_year_text(self.year_text(path_str));
-            // DSD termina acá; FLAC/MP3 siguen por el camino original.
-            return true;
-        }
-        // Camino original slix: FLAC/MP3/M4A - DSD APAGADO, sin FIR, sin 176.4kHz
-        match std::fs::File::open(path_str) {
-            Ok(file) => match rodio::Decoder::try_from(file) {
-                Ok(source) => {
-                    // AURUM v1.0.2 FIX FLAC 96kHz despues de DSF: forzar todo PCM a 48kHz
-                    // antes de entrar al sink. Si no, rodio deja el sink enganchado en 48kHz
-                    // del DSF anterior y el FLAC 96kHz suena lerdo y grave.
-                    let ch = source.channels();
-                    let fin = source.sample_rate().get();
-                    if fin == self.output_rate || ch.get() > 8
-                        || crate::brugv::table_size(fin, self.output_rate) > 262144 {
-                        let uniform = rodio::source::UniformSourceIterator::new(source, ch, std::num::NonZero::new(self.output_rate).unwrap());
-                        self.sink.append(uniform);
-                    } else {
-                        self.sink.append(crate::brugv::BrugvSource::new(source, self.output_rate));
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Failed to decode {path_str}: {e}");
-                    return false;
-                }
-            },
-            Err(e) => {
-                eprintln!("Failed to open {path_str}: {e}");
-                return false;
-            }
-        }
-
-        self.show_track(entry)
+    fn load_track(&self, entry: &TrackEntry) {
+        // El tema queda armado hasta `play`; el anterior sigue.
+        self.sink.load(std::path::Path::new(entry.path.as_str()));
+        self.show_track(entry);
     }
 
     /// Los datos del tema en pantalla.
-    fn show_track(&self, entry: &TrackEntry) -> bool {
+    fn show_track(&self, entry: &TrackEntry) {
         let path_str = entry.path.as_str();
         self.current_peaks.borrow_mut().clear();
         self.current_peaks_max.borrow_mut().clear();
@@ -298,8 +208,8 @@ impl App {
         let meta = self.db.get_track_meta(path_str).ok().flatten();
         let (format, rate, channels) = tech_labels(path_str, meta.as_ref(), self.lang());
         np.set_format_text(SharedString::from(format));
-        // DSD con motor nuevo: sin tasa hasta saber por dónde va.
-        let rate = if self.sink.engine().is_some() && is_dsd(path_str) {
+        // DSD: sin tasa hasta saber por dónde va.
+        let rate = if is_dsd(path_str) {
             String::new()
         } else {
             rate
@@ -307,8 +217,6 @@ impl App {
         np.set_sample_rate_text(SharedString::from(rate));
         np.set_channels_text(SharedString::from(channels));
         np.set_year_text(self.year_text(path_str));
-
-        true
     }
 
     /// Año para el badge; vacío si no hay.
@@ -490,15 +398,12 @@ impl App {
         }
 
         if let Some(ref entry) = saved_entry {
-            if self.load_track(entry) {
-                self.load_waveform(entry.path.to_string());
-                if saved_state.seek_secs > 0.0 {
-                    let _ = self
-                        .sink
-                        .try_seek(Duration::from_secs_f64(saved_state.seek_secs));
-                }
-                self.sink.pause();
+            self.load_track(entry);
+            self.load_waveform(entry.path.to_string());
+            if saved_state.seek_secs > 0.0 {
+                self.sink.seek(Duration::from_secs_f64(saved_state.seek_secs));
             }
+            self.sink.pause();
             let idx = self.track_list.find_index_by_path(entry.path.as_str());
             *self.pending_scroll.borrow_mut() = idx;
         }
@@ -611,19 +516,17 @@ impl App {
             None => {
                 self.window().global::<NowPlaying>().set_duration_secs(0.0);
                 // Fin de la cola: stop de verdad, libera.
-                if let Some(engine) = self.sink.engine() {
-                    engine.stop();
-                }
+                self.sink.stop();
             }
         }
     }
 
     /// Execute deferred scroll-to-track once layout is ready after startup.
-    /// Con el motor nuevo, la etiqueta de un tema DSD la dicta el camino que
+    /// La etiqueta de un tema DSD la dicta el camino que
     /// informa el motor. Va aparte de la memoria de `poll_verdict` porque
     /// `show_track` la vacía sin que el panel cambie.
     fn sync_dsd_rate(&self, panel: &Panel) {
-        if self.sink.engine().is_none() || !is_dsd(&self.now_playing_path()) {
+        if !is_dsd(&self.now_playing_path()) {
             return;
         }
         let window = self.window();
@@ -702,18 +605,14 @@ impl App {
     fn register_devices(self: &Rc<Self>) {
         let window = self.window();
         let state = window.global::<DeviceState>();
-        // Con rodio no se muestra: no cumpliría nada de lo que promete.
-        state.set_visible(self.sink.engine().is_some());
         let app = self.clone();
         state.on_opened(move || {
-            if let Some(engine) = app.sink.engine() {
-                app.choice_error.take();
-                engine.refresh_devices();
-            }
+            app.choice_error.take();
+            app.sink.refresh_devices();
         });
         let app = self.clone();
         state.on_select(move |index| {
-            let Some(engine) = app.sink.engine() else { return };
+            let engine = &app.sink;
             let shown = app.shown_devices.borrow();
             let index = index as usize;
             let Some(row) = shown.1.rows.get(index) else { return };
@@ -728,7 +627,7 @@ impl App {
         });
         let app = self.clone();
         state.on_set_exclusive(move |on| {
-            let Some(engine) = app.sink.engine() else { return };
+            let engine = &app.sink;
             let shown = app.shown_devices.borrow();
             let Some(row) = shown.1.current.and_then(|i| shown.1.rows.get(i)) else { return };
             // Dejar apagado lo que ya está apagado no corta nada.
@@ -737,7 +636,7 @@ impl App {
     }
 
     fn poll_devices(&self) {
-        let Some(engine) = self.sink.engine() else { return };
+        let engine = &self.sink;
         let window = self.window();
         let lang = Lang::from_u8(window.global::<I18n>().get_lang() as u8);
         let mut devices = engine.devices();
@@ -775,10 +674,9 @@ impl App {
         np.set_progress(0.0);
         np.set_current_time_text(SharedString::from("0:00"));
 
-        if self.load_track(entry) {
-            self.load_waveform(entry.path.to_string());
-            self.sink.play();
-        }
+        self.load_track(entry);
+        self.load_waveform(entry.path.to_string());
+        self.sink.play();
 
         if scroll {
             // Resync resets the filtered model and scrolls to the current track.
@@ -1078,11 +976,10 @@ impl App {
             else { format!("{:.1} kHz", r as f32 / 1000.0) };
         let allowed = crate::utils::pipewire_allowed_rates();
         match allowed {
-            // Con el motor nuevo una tasa recién elegida todavía no corre: el
-            // aviso vale solo para la que se aplicó al arrancar.
+            // Una tasa recién elegida todavía no corre: el aviso vale solo
+            // para la que se aplicó al arrancar.
             Some(list) if !list.contains(&chosen)
-                && (self.sink.engine().is_none()
-                    || crate::utils::effective_output_rate(chosen) == self.output_rate) =>
+                && crate::utils::effective_output_rate(chosen) == self.output_rate =>
                 i18n::output_capped(lang, &fmt(chosen),
                     &fmt(crate::utils::effective_output_rate(chosen))),
             _ => fmt(self.output_rate),
@@ -1207,9 +1104,7 @@ impl App {
         self.window().global::<PlayState>().on_seek(move |progress| {
             let dur = app.now_playing_duration();
             let target = Duration::from_secs_f64(progress as f64 * dur);
-            if let Err(e) = app.sink.try_seek(target) {
-                eprintln!("seek error: {e}");
-            }
+            app.sink.seek(target);
             let window = app.window();
             let np = window.global::<NowPlaying>();
             np.set_progress(progress);

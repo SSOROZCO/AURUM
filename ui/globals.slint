@@ -72,7 +72,7 @@ export global NowPlaying {
     in property <string> sample-rate-text;
     in property <string> channels-text;
     in property <string> year-text;
-    // Veredicto del motor nuevo (ver src/panel.rs). Nivel 0: no se muestra.
+    // Veredicto de BYLGJA (ver src/panel.rs). Nivel 0: no se muestra.
     in property <int> verdict-level;
     in property <string> verdict-headline;
     in property <string> verdict-detail;
@@ -121,9 +121,8 @@ export global TrackListState {
     callback reveal-current();
 }
 
-// Selector de dispositivo (ver src/selector.rs). Solo con el motor nuevo.
+// Selector de dispositivo (ver src/selector.rs).
 export global DeviceState {
-    in property <bool> visible;
     in property <[string]> labels;
     in property <int> current: -1;
     in property <[string]> notes;

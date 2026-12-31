@@ -195,6 +195,7 @@ mod tests {
             dsd_rate: None,
             depth: SourceDepth::Integer(bits),
             lossy: false,
+            narrowed: false,
         }
     }
 

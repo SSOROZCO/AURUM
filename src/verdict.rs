@@ -77,10 +77,11 @@ pub enum Reason {
     IntegerViaFloatLossy,
     ReuseFailed,
     VolumeClipped,
+    Float64Narrowed,
 }
 
 impl Reason {
-    pub const ALL: [Reason; 30] = [
+    pub const ALL: [Reason; 31] = [
         Reason::SharedServer,
         Reason::PlugHw,
         Reason::UnknownRate,
@@ -111,6 +112,7 @@ impl Reason {
         Reason::IntegerViaFloatLossy,
         Reason::ReuseFailed,
         Reason::VolumeClipped,
+        Reason::Float64Narrowed,
     ];
 
     pub fn code(self) -> &'static str {
@@ -145,6 +147,7 @@ impl Reason {
             Self::IntegerViaFloatLossy => "integer_via_float_lossy",
             Self::ReuseFailed => "reuse_failed",
             Self::VolumeClipped => "volume_clipped",
+            Self::Float64Narrowed => "float_narrowed",
         }
     }
 
@@ -179,7 +182,8 @@ impl Reason {
             | Self::FormatRejected
             | Self::Xrun
             | Self::IntegerViaFloatLossy
-            | Self::VolumeClipped => Severity::NotBitPerfect,
+            | Self::VolumeClipped
+            | Self::Float64Narrowed => Severity::NotBitPerfect,
         }
     }
 
@@ -215,6 +219,7 @@ impl Reason {
             Self::IntegerViaFloatLossy => "entero vía flotante: se pierde precisión",
             Self::ReuseFailed => "no se pudo reutilizar el dispositivo; se reabrió",
             Self::VolumeClipped => "el volumen saturó muestras",
+            Self::Float64Narrowed => "float de 64 bits convertido a 32: se pierde precisión",
         }
     }
 
@@ -250,6 +255,7 @@ impl Reason {
             Self::IntegerViaFloatLossy => "integer via float: precision is lost",
             Self::ReuseFailed => "the device could not be reused; it was reopened",
             Self::VolumeClipped => "the volume clipped samples",
+            Self::Float64Narrowed => "64-bit float converted to 32-bit: precision is lost",
         }
     }
 
@@ -435,6 +441,8 @@ pub struct Facts {
     pub xruns: u64,
     /// El códec del archivo tiene pérdida. Único disparador de `LossySource`.
     pub lossy_codec: bool,
+    /// El origen era float de 64 bits y se convirtió a 32.
+    pub source_narrowed: bool,
     /// Fallos de los intentos, cada uno con su detalle. Van al historial.
     pub failures: Vec<Failure>,
     /// Se perdió el testigo de la medición: ya no se puede confirmar la ruta.
@@ -474,6 +482,7 @@ impl Default for Facts {
             rate_unstable: false,
             xruns: 0,
             lossy_codec: false,
+            source_narrowed: false,
             failures: Vec::new(),
             witness_lost: false,
             source_through_float: false,
@@ -745,6 +754,9 @@ pub fn assess(facts: &Facts) -> PathVerdict {
                 push(Finding::new(Reason::IntegerViaFloat));
             }
         }
+    }
+    if facts.source_narrowed {
+        push(Finding::new(Reason::Float64Narrowed));
     }
     // Pérdida: la dice el códec, no la profundidad.
     if facts.lossy_codec {
@@ -1153,6 +1165,15 @@ mod tests {
     }
 
     #[test]
+    fn narrowed_f64_is_declared_in_both_languages() {
+        let f = Facts { source_narrowed: true, ..Facts::default() };
+        let v = assess(&f);
+        assert_eq!(v.severity(), Severity::NotBitPerfect);
+        assert!(v.lines_es()[0].starts_with("float de 64 bits"));
+        assert!(v.lines_en()[0].starts_with("64-bit float"));
+    }
+
+    #[test]
     fn lossy_float_does_not_add_inexact() {
         let mut f = Facts::default();
         f.source_depth = SourceDepth::Float(32);
@@ -1293,7 +1314,7 @@ mod tests {
 
     #[test]
     fn all_reasons_are_listed() {
-        assert_eq!(Reason::ALL.len(), 30);
+        assert_eq!(Reason::ALL.len(), 31);
         let unique: std::collections::HashSet<_> = Reason::ALL.iter().map(|r| r.code()).collect();
         assert_eq!(unique.len(), Reason::ALL.len());
     }

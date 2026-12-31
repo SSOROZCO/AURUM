@@ -1,5 +1,5 @@
 // src/resample.rs
-//! BRÚGV por bloques, sin rodio. El filtro y sus coeficientes son el `Core`
+//! BRÚGV por bloques. El filtro y sus coeficientes son el `Core`
 //! de `brugv.rs`; acá solo cambia cómo entra y sale el audio.
 //!
 //! - Tasas iguales: el bloque sale tal cual entró, del mismo tipo.
@@ -216,7 +216,6 @@ impl Resampler {
 mod tests {
     use super::*;
     use std::f64::consts::PI;
-    use std::num::NonZero;
 
     const RATIOS: [(u32, u32); 4] = [
         (44_100, 48_000),
@@ -294,44 +293,26 @@ mod tests {
         }
     }
 
-    /// La interfaz vieja, para comparar.
-    struct Feed {
-        data: std::vec::IntoIter<f32>,
-        rate: u32,
+    /// Huella FNV-1a de los bits de cada muestra.
+    fn fingerprint(samples: &[f32]) -> u64 {
+        samples.iter().fold(0xcbf2_9ce4_8422_2325, |h, v| {
+            (h ^ u64::from(v.to_bits())).wrapping_mul(0x100_0000_01b3)
+        })
     }
 
-    impl Iterator for Feed {
-        type Item = f32;
-        fn next(&mut self) -> Option<f32> {
-            self.data.next()
-        }
-    }
-
-    impl rodio::Source for Feed {
-        fn current_span_len(&self) -> Option<usize> {
-            None
-        }
-        fn channels(&self) -> NonZero<u16> {
-            NonZero::new(2).unwrap()
-        }
-        fn sample_rate(&self) -> NonZero<u32> {
-            NonZero::new(self.rate).unwrap()
-        }
-        fn total_duration(&self) -> Option<std::time::Duration> {
-            None
-        }
-    }
-
+    /// Valores tomados del conversor anterior antes de borrarlo, con la misma
+    /// entrada: (entrada, salida, muestras, huella).
     #[test]
-    fn matches_the_rodio_wrapper_bit_for_bit() {
+    fn matches_the_reference_values_bit_for_bit() {
         let input = noise(2_000);
-        for (fin, fout) in RATIOS {
-            let feed = Feed {
-                data: input.clone().into_iter(),
-                rate: fin,
-            };
-            let old: Vec<f32> = crate::brugv::BrugvSource::new(feed, fout).collect();
-            assert_eq!(bits(&whole(fin, fout, &input)), bits(&old), "{fin}->{fout}");
+        for (fin, fout, len, want) in [
+            (44_100, 48_000, 4442, 0x4165_0239_e0f4_e844),
+            (96_000, 48_000, 2048, 0x5be5_f544_18b0_261b),
+            (192_000, 96_000, 2080, 0x3b85_101b_4565_f362),
+            (48_000, 44_100, 3756, 0x448a_ec6d_e4a3_b749),
+        ] {
+            let out = whole(fin, fout, &input);
+            assert_eq!((out.len(), fingerprint(&out)), (len, want), "{fin}->{fout}");
         }
     }
 

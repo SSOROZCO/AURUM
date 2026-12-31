@@ -169,7 +169,6 @@ export component SettingsPanel inherits Rectangle {
                 Row { name: "Slint"; desc: I18n.t.desc-slint; url: "https://slint.dev"; open-url(u) => { root.open-url(u); } }
                 Row { name: "Symphonia"; desc: I18n.t.desc-symphonia; url: "https://github.com/pdeljanov/Symphonia"; open-url(u) => { root.open-url(u); } }
                 Row { name: "DSF / DFF"; desc: I18n.t.desc-dsd; url: "https://github.com/SSOROZCO/AURUM"; open-url(u) => { root.open-url(u); } }
-                Row { name: "rodio"; desc: I18n.t.desc-rodio; url: "https://github.com/RustAudio/rodio"; open-url(u) => { root.open-url(u); } }
                 Row { name: "fjall"; desc: I18n.t.desc-fjall; url: "https://fjall-rs.github.io"; open-url(u) => { root.open-url(u); } }
                 Row { name: "souvlaki"; desc: I18n.t.desc-souvlaki; url: "https://github.com/Sinono3/souvlaki"; open-url(u) => { root.open-url(u); } }
 
@@ -364,13 +363,7 @@ export component ConfigPanel inherits Rectangle {
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
-                // Sin el motor nuevo se declara en lugar de ofrecer.
-                if !DeviceState.visible: VerticalLayout {
-                    spacing: 14px;
-                    Text { text: I18n.t.device-heading; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
-                    Text { text: I18n.t.engine-needed; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
-                }
-                if DeviceState.visible: VerticalLayout {
+                VerticalLayout {
                     spacing: 14px;
                     Text { text: I18n.t.device-heading; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
                     for label[index] in DeviceState.labels: HorizontalLayout {
@@ -417,8 +410,8 @@ export component ConfigPanel inherits Rectangle {
                     }
                     Text { text: I18n.t.device-hint; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
                 }
-                Text { text: DeviceState.visible ? I18n.t.dsd-rate-heading : I18n.t.output-heading; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
-                if DeviceState.visible: Text { text: I18n.t.dsd-rate-note; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
+                Text { text: I18n.t.dsd-rate-heading; color: Theme.text-muted; font-size: 11px; letter-spacing: 3px; }
+                Text { text: I18n.t.dsd-rate-note; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
                 Text { text: root.output-status; color: Theme.text-secondary; font-size: 13px; }
                 HorizontalLayout {
                     spacing: 8px;

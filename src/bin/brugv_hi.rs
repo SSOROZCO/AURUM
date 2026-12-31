@@ -1,11 +1,7 @@
-// Mide el conversor de rodio (UniformSourceIterator): lineal al subir,
-// descarta muestras al bajar.
+// Mide BRÚGV en la ruta del DSD: espurios a las tasas altas.
 #[path = "../brugv.rs"]
 mod brugv;
-use rodio::Source;
 use std::f64::consts::PI;
-use std::num::NonZero;
-use std::time::Duration;
 
 const N: usize = 32768;
 const AMP: f64 = 0.5;
@@ -19,13 +15,6 @@ impl Iterator for Tone {
         Some(((2.0 * PI * self.freq * t).sin() * AMP) as f32)
     }
 }
-impl Source for Tone {
-    fn current_span_len(&self) -> Option<usize> { None }
-    fn channels(&self) -> NonZero<u16> { NonZero::new(1).unwrap() }
-    fn sample_rate(&self) -> NonZero<u32> { NonZero::new(self.rate).unwrap() }
-    fn total_duration(&self) -> Option<Duration> { None }
-}
-
 fn fft(re: &mut [f64], im: &mut [f64]) {
     let n = re.len();
     let mut j = 0usize;
@@ -61,8 +50,14 @@ fn convert(freq: f64, from: u32, to: u32) -> (Vec<f64>, f64, f64) {
     let bin_hz = to as f64 / N as f64;
     let freq = (freq / bin_hz).round() * bin_hz;
     let tone = Tone { freq, rate: from, pos: 0 };
-    let conv = brugv::BrugvSource::new(tone, to);
-    let samples: Vec<f32> = conv.skip(4096).take(N).collect();
+    let mut core = brugv::Core::new(from, to);
+    let mut samples: Vec<f32> = Vec::with_capacity(N + 4096);
+    for v in tone {
+        core.push(v);
+        samples.extend(core.queue.drain(..));
+        if samples.len() >= N + 4096 { break; }
+    }
+    let samples = &samples[4096..4096 + N];
     let mut re: Vec<f64> = samples.iter().enumerate().map(|(i, &s)| {
         s as f64 * (0.5 - 0.5 * (2.0 * PI * i as f64 / N as f64).cos())
     }).collect();
@@ -89,19 +84,6 @@ fn spur(freq: f64, from: u32, to: u32) {
     let refamp = AMP * N as f64 / 4.0;
     println!("{:>6.0} Hz  {:>5} -> {:>5}: ganancia {:+5.2} dB, peor espurio {:>6.1} dBc en {:>7.0} Hz",
         f, from, to, 20.0 * (fund / refamp).log10(), 20.0 * (worst / fund).log10(), wb as f64 * bin_hz);
-}
-
-/// Tono ultrasonico: nivel del alias que cae en la banda audible,
-/// relativo a la amplitud del tono de ENTRADA.
-fn alias(freq: f64, from: u32, to: u32) {
-    let (mag, f, bin_hz) = convert(freq, from, to);
-    let r = f % to as f64;
-    let fa = if r > to as f64 / 2.0 { to as f64 - r } else { r };
-    let fb = (fa / bin_hz).round() as usize;
-    let lvl = 20.0 * (peak(&mag, fb) / (AMP * N as f64 / 4.0)).log10();
-    let tag = if lvl < -90.0 { "OK" } else { "ALIASING" };
-    println!("{:>6.0} Hz  {:>5} -> {:>5}: alias en {:>6.0} Hz a {:>6.1} dB del tono  [{}]",
-        f, from, to, fa, lvl, tag);
 }
 
 fn main() {

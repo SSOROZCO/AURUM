@@ -366,6 +366,7 @@ impl Engine {
             xruns: active.carried_xruns + sink.xruns().saturating_sub(active.xrun_base),
             clipped_samples: active.clipped,
             lossy_codec: active.intent.lossy,
+            source_narrowed: active.intent.narrowed,
             failures: self.failures.clone(),
             witness_lost: active.witness.lost,
             server_node,
@@ -655,6 +656,7 @@ mod tests {
             dsd_rate: None,
             depth: SourceDepth::Integer(bits),
             lossy: false,
+            narrowed: false,
         }
     }
 

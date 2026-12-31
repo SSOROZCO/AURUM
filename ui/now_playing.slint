@@ -146,7 +146,7 @@ export component NowPlayingView inherits Rectangle {
                 if NowPlaying.year-text != "": Badge { text: NowPlaying.year-text; }
             }
 
-            // Veredicto del motor. Sin motor nuevo el nivel queda en 0.
+            // Veredicto de BYLGJA. Sin tema abierto el nivel queda en 0.
             if root.has-track && NowPlaying.verdict-level != 0: VerticalLayout {
                 spacing: 4px;
                 // Degradado (ámbar) y no bit-perfect (rojo) se tienen que ver de un vistazo.

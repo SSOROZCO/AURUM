@@ -25,22 +25,17 @@ mod ring;
 mod resample;
 mod player;
 mod selector;
-#[cfg(target_os = "linux")]
 mod alsa_sink;
-#[cfg(target_os = "linux")]
 mod server_sink;
-#[cfg(target_os = "linux")]
 mod nodes;
 mod panel;
-#[cfg(target_os = "linux")]
 mod registry;
 
 use anyhow::Result;
 use app::App;
 use db::{PlayerState, TrackDatabase};
-use player::{Output, Remote};
+use player::Bylgja;
 use track_list::TrackListController;
-use std::rc::Rc;
 
 slint::include_modules!();
 
@@ -116,44 +111,19 @@ fn main() -> Result<()> {
         window.set_show_library(true);
     }
 
-    // Salida a la frecuencia elegida en ajustes, salvo que PipeWire la
-    // cape: ahi se abre a la tasa permitida y remuestrea solo BRUGV.
-    // Buffer amplio (~85 ms). Si el dispositivo lo rechaza, sink por defecto.
+    // La frecuencia elegida en ajustes solo decide a qué PCM convierte CRIBA
+    // el DSD. Si PipeWire no la permite, se usa una permitida.
     let chosen_rate = db.get_output_rate();
-    let rate = utils::effective_output_rate(chosen_rate);
-    if rate != chosen_rate {
-        eprintln!("AURUM: {} Hz no esta en clock.allowed-rates de PipeWire, salida a {} Hz", chosen_rate, rate);
+    let output_rate = utils::effective_output_rate(chosen_rate);
+    if output_rate != chosen_rate {
+        eprintln!("AURUM: {} Hz no esta en clock.allowed-rates de PipeWire, conversión DSD a {} Hz", chosen_rate, output_rate);
     }
-    let engine_on = cfg!(target_os = "linux")
-        && std::env::var_os("AURUM_ENGINE").is_some_and(|v| v == "1");
-    // Con el motor nuevo no se abre ningún stream de rodio.
-    let mut stream = if engine_on {
-        None
-    } else {
-        Some(
-            rodio::DeviceSinkBuilder::from_default_device()
-                .and_then(|b| b.with_sample_rate(std::num::NonZero::new(rate).unwrap()).with_buffer_size(rodio::cpal::BufferSize::Fixed(4096 * rate / 48000)).open_stream())
-                .or_else(|_| rodio::DeviceSinkBuilder::open_default_sink())
-                .map_err(|e| anyhow::anyhow!("Failed to open audio output: {e}"))?,
-        )
-    };
-    let (sink, output_rate) = match &mut stream {
-        Some(stream) => {
-            stream.log_on_drop(false);
-            eprintln!("AURUM salida: {} Hz, {} canales", stream.config().sample_rate().get(), stream.config().channel_count().get());
-            let player = Rc::new(rodio::Player::connect_new(stream.mixer()));
-            (Output::Rodio(player), stream.config().sample_rate().get())
-        }
-        None => {
-            eprintln!("AURUM: motor nuevo (AURUM_ENGINE=1)");
-            let remote = Remote::spawn(db_dir.join("profiles.db"), rate);
-            // La elección guardada va antes de que se pueda reproducir.
-            if let Some(choice) = db.get_output_device().and_then(|t| selector::Choice::decode(&t)) {
-                remote.select(choice, false);
-            }
-            (Output::Engine(remote), rate)
-        }
-    };
+    eprintln!("AURUM: BYLGJA");
+    let sink = Bylgja::spawn(db_dir.join("profiles.db"), output_rate);
+    // La elección guardada va antes de que se pueda reproducir.
+    if let Some(choice) = db.get_output_device().and_then(|t| selector::Choice::decode(&t)) {
+        sink.select(choice, false);
+    }
     sink.pause();
     sink.set_volume(saved_state.volume);
     window

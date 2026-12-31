@@ -876,6 +876,7 @@ mod tests {
                 dsd_rate: None,
                 depth: SourceDepth::Integer(16),
                 lossy: false,
+                narrowed: false,
             }
         }
         fn total_frames(&self) -> Option<u64> {
@@ -1086,6 +1087,7 @@ mod session_tests {
                 dsd_rate: None,
                 depth: SourceDepth::Integer(16),
                 lossy: false,
+                narrowed: false,
             }
         }
         fn total_frames(&self) -> Option<u64> {
@@ -1177,6 +1179,7 @@ mod session_tests {
                 dsd_rate: Some(2_822_400),
                 depth: SourceDepth::Float(32),
                 lossy: false,
+                narrowed: false,
             }
         }
         fn total_frames(&self) -> Option<u64> {
@@ -1376,6 +1379,7 @@ mod session_tests {
                 dsd_rate: None,
                 depth: SourceDepth::Integer(16),
                 lossy: false,
+                narrowed: false,
             }
         }
         fn total_frames(&self) -> Option<u64> {
