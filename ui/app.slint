@@ -8,6 +8,7 @@ import { EqBars } from "controls.slint";
 import { TrackEntry, TrackListView } from "track_list.slint";
 import { NowPlaying, PlayState, TrackListState, LibraryState, AlbumItem, AlbumRow, RootItem, DeviceState } from "globals.slint";
 import { LibraryView, LibraryPanel } from "library.slint";
+import { AppMenu } from "app_menu.slint";
 import { I18n, Texts } from "i18n.slint";
 import "./fonts/Geist-Regular.ttf";
 import "./fonts/Geist-Bold.ttf";
@@ -36,9 +37,10 @@ export component AppWindow inherits Window {
     in property <image> custom-background;
     in property <bool> use-custom-background: false;
     in property <string> background-name;
-    property <bool> show-config: false;
+    in-out property <bool> show-config: false;
+    in-out property <bool> show-menu: false;
     in property <string> app-version;
-    property <bool> show-settings: false;
+    in-out property <bool> show-settings: false;
     callback scroll-to-track(int);
     in-out property <bool> show-library: false;
 
@@ -122,6 +124,7 @@ export component AppWindow inherits Window {
                 minimize => { root.minimized = true; }
                 toggle-maximize => { root.maximized = !root.maximized; }
                 close => { root.hide(); }
+                open-menu => { root.show-menu = true; key-handler.focus(); }
                 release-focus => { key-handler.focus(); }
                 open-settings => { root.show-settings = true; key-handler.focus(); }
                 open-config => { root.show-config = true; key-handler.focus(); }
@@ -192,6 +195,15 @@ export component AppWindow inherits Window {
         close => { root.toggle-panel(); }
     }
 
+    if root.show-menu: AppMenu {
+        width: 100%;
+        height: 100%;
+        menu-y: Theme.topbar-height - 6px;
+        quit-label: I18n.t.quit;
+        close => { root.show-menu = false; key-handler.focus(); }
+        quit => { root.show-menu = false; root.hide(); }
+    }
+
     if root.show-settings: SettingsPanel {
         width: 100%;
         height: 100%;
@@ -233,7 +245,16 @@ export component AppWindow inherits Window {
             // don't swallow other combinations.
             let plain = !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta;
             // Settings open: Esc closes, every other shortcut is swallowed.
-            if (root.show-settings || root.show-config) {
+            if (event.modifiers.control && (event.text == "q" || event.text == "Q")) {
+                root.hide();
+                accept
+            // Con el menú abierto, Esc lo cierra y el resto no hace nada.
+            } else if (root.show-menu) {
+                if (event.text == Key.Escape) {
+                    root.show-menu = false;
+                }
+                accept
+            } else if (root.show-settings || root.show-config) {
                 if (event.text == Key.Escape) {
                     root.show-settings = false;
                     root.show-config = false;
@@ -267,10 +288,6 @@ export component AppWindow inherits Window {
             // Ctrl+O: open a music folder.
             } else if (event.modifiers.control && (event.text == "o" || event.text == "O")) {
                 root.load-folder();
-                accept
-            // Ctrl+Q: quit.
-            } else if (event.modifiers.control && (event.text == "q" || event.text == "Q")) {
-                root.hide();
                 accept
             // Ctrl+B: alterna la Biblioteca.
             } else if (event.modifiers.control && (event.text == "b" || event.text == "B")) {

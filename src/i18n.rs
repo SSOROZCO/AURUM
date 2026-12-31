@@ -44,6 +44,8 @@ pub fn output_capped(lang: Lang, chosen: &str, running: &str) -> String {
 
 fn english() -> Texts {
     Texts {
+        quit: "Quit".into(),
+        app_menu: "AURUM menu".into(),
         settings_title: "Settings".into(),
         background_heading: "BACKGROUND".into(),
         builtin_background: "Built-in galleon".into(),
@@ -145,7 +147,7 @@ fn english() -> Texts {
         desc_symphonia: "FLAC, MP3, M4A and more, decoded in Rust".into(),
         desc_dsd: "DSD decoding written for AURUM, single audio pipeline".into(),
         desc_fjall: "Folder cache, opens at light speed".into(),
-        desc_souvlaki: "Media keys and system Now Playing (MPRIS / SMTC)".into(),
+        desc_souvlaki: "Media keys and system Now Playing (MPRIS)".into(),
         origin: "AURUM grew from slix-player by cetra3. The original engine and its spirit live on here, extended with DSD support and a new face.".into(),
         license: "Free software under the AGPL-3.0 license.".into(),
     }
@@ -153,6 +155,8 @@ fn english() -> Texts {
 
 fn castellano() -> Texts {
     Texts {
+        quit: "Salir".into(),
+        app_menu: "Menú de AURUM".into(),
         settings_title: "Configuración".into(),
         background_heading: "FONDO".into(),
         builtin_background: "Galeón incluido".into(),
@@ -254,7 +258,7 @@ fn castellano() -> Texts {
         desc_symphonia: "FLAC, MP3, M4A y más, decodificados en Rust".into(),
         desc_dsd: "Decodificación DSD escrita para AURUM, con una sola cadena de audio".into(),
         desc_fjall: "Caché de carpetas; se abren a la velocidad de la luz".into(),
-        desc_souvlaki: "Teclas multimedia y controles del sistema (MPRIS / SMTC)".into(),
+        desc_souvlaki: "Teclas multimedia y controles del sistema (MPRIS)".into(),
         origin: "AURUM nació de slix-player, de cetra3. El motor original y su espíritu siguen vivos aquí, con soporte DSD y una cara nueva.".into(),
         license: "Software libre bajo la licencia AGPL-3.0.".into(),
     }

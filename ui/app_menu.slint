@@ -1,0 +1,71 @@
+import { Theme } from "theme.slint";
+
+// Una entrada del menú de la aplicación.
+component MenuItem inherits Rectangle {
+    in property <string> label;
+    in property <string> shortcut;
+    callback activated();
+
+    height: 36px;
+    border-radius: 6px;
+    background: area.has-hover ? Theme.hover-fill : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.activated(); }
+    Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.label;
+        color: area.has-hover ? Theme.gold-bright : Theme.text-secondary;
+        font-size: 13px;
+    }
+    Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        text: root.shortcut;
+        color: Theme.text-muted;
+        font-size: 12px;
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
+    }
+}
+
+// Menú que abre el nombre AURUM. Cubre la ventana para que un clic afuera lo
+// cierre. Las entradas nuevas van en el VerticalLayout: el alto se ajusta solo.
+export component AppMenu inherits Rectangle {
+    in property <length> menu-y;
+    in property <string> quit-label;
+    callback close();
+    callback quit();
+
+    TouchArea { clicked => { root.close(); } }
+
+    Rectangle {
+        x: 16px;
+        y: root.menu-y;
+        width: 200px;
+        height: entries.preferred-height;
+        background: Theme.bg-elevated;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Theme.line-strong;
+        // Un clic en el borde del menú no lo cierra.
+        TouchArea { }
+        entries := VerticalLayout {
+            padding: 6px;
+            spacing: 2px;
+            MenuItem {
+                label: root.quit-label;
+                shortcut: "Ctrl+Q";
+                activated => { root.quit(); }
+            }
+        }
+    }
+}

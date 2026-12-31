@@ -34,6 +34,7 @@ export component TopBar inherits Rectangle {
     callback minimize();
     callback toggle-maximize();
     callback close();
+    callback open-menu();
     // Hand keyboard focus back to the window's shortcut handler.
     callback release-focus();
     callback open-settings();
@@ -76,13 +77,33 @@ export component TopBar inherits Rectangle {
             horizontal-stretch: 0;
             spacing: 28px;
 
-            Text {
-                text: "AURUM";
-                color: Theme.gold;
-                font-size: 15px;
-                font-weight: 700;
-                letter-spacing: 4px;
-                vertical-alignment: center;
+            // El nombre abre el menú de la aplicación.
+            Rectangle {
+                width: brand.preferred-width;
+                accessible-role: button;
+                accessible-label: I18n.t.app-menu;
+                accessible-action-default => { root.open-menu(); }
+                brand := Text {
+                    x: 0;
+                    height: parent.height;
+                    text: "AURUM";
+                    color: brand-ta.has-hover ? Theme.gold-bright : Theme.gold;
+                    font-size: 15px;
+                    font-weight: 700;
+                    letter-spacing: 4px;
+                    vertical-alignment: center;
+                }
+                if brand-ta.has-hover: Rectangle {
+                    x: 0;
+                    y: parent.height / 2 + 11px;
+                    width: parent.width - 4px;
+                    height: 1px;
+                    background: Theme.gold;
+                }
+                brand-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-menu(); }
+                }
             }
 
             Rectangle {
@@ -208,8 +229,12 @@ export component TopBar inherits Rectangle {
                             root.release-focus();
                         }
                         key-pressed(event) => {
+                            // El buscador se queda con las teclas: Ctrl+Q también acá.
+                            if (event.modifiers.control && (event.text == "q" || event.text == "Q")) {
+                                root.close();
+                                accept
                             // Ctrl+B: alterna la Biblioteca.
-                            if (event.modifiers.control && (event.text == "b" || event.text == "B")) {
+                            } else if (event.modifiers.control && (event.text == "b" || event.text == "B")) {
                                 root.toggle-library();
                                 accept
                             } else if (event.text == Key.Escape) {

@@ -39,6 +39,9 @@ use track_list::TrackListController;
 
 slint::include_modules!();
 
+#[cfg(test)]
+mod quit_tests;
+
 fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
