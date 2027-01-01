@@ -5,9 +5,9 @@
 
 use std::rc::Rc;
 
+use slint::platform::PointerEventButton;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
-use slint::platform::PointerEventButton;
 use slint::{ComponentHandle, LogicalPosition, PlatformError, SharedString};
 
 use crate::AppWindow;
@@ -25,9 +25,13 @@ fn window() -> AppWindow {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
     let window = AppWindow::new().unwrap();
     // Sin tamaño, el buscador no existe para el foco.
-    window.window().set_size(slint::PhysicalSize::new(1280, 800));
+    window
+        .window()
+        .set_size(slint::PhysicalSize::new(1280, 800));
     window.show().unwrap();
-    window.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    window
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
     assert!(window.window().is_visible());
     window
 }
@@ -83,9 +87,15 @@ fn ctrl_q_closes_with_about_or_settings_open() {
 fn click(window: &AppWindow, x: f32, y: f32) {
     let position = LogicalPosition::new(x, y);
     let button = PointerEventButton::Left;
-    window.window().dispatch_event(WindowEvent::PointerMoved { position });
-    window.window().dispatch_event(WindowEvent::PointerPressed { position, button });
-    window.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerPressed { position, button });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
 }
 
 /// El nombre AURUM y las entradas del menú, en una ventana de 1280.

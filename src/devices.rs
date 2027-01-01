@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use crate::hal::{DopRates, Caps, DevicePath, FormatRates, RateInterval, RateSet};
+use crate::hal::{Caps, DevicePath, DopRates, FormatRates, RateInterval, RateSet};
 use crate::probe::{Altset, Device, SampleFormat, scan};
 use crate::profile::{DeviceIdent, DeviceKey, DeviceProfile, RateVerdict, Serial};
 
@@ -54,7 +54,12 @@ impl OutputDevice {
 
 /// Las tasas DSD del perfil cuyo veredicto de DoP cumple `keep`.
 fn dop_rates(profile: &DeviceProfile, keep: impl Fn(RateVerdict) -> bool) -> Vec<u32> {
-    profile.dop.iter().filter(|&(_, &v)| keep(v)).map(|(&rate, _)| rate).collect()
+    profile
+        .dop
+        .iter()
+        .filter(|&(_, &v)| keep(v))
+        .map(|(&rate, _)| rate)
+        .collect()
 }
 
 /// `cardN/usbid`, por ejemplo `2972:0035`. Cualquier otra cosa no sirve.
@@ -114,7 +119,11 @@ pub fn enumerate(root: &Path, sys_root: &Path) -> Vec<OutputDevice> {
             .flatten()
             .filter_map(|e| {
                 let name = e.file_name();
-                name.to_str()?.strip_prefix("pcm")?.strip_suffix('p')?.parse().ok()
+                name.to_str()?
+                    .strip_prefix("pcm")?
+                    .strip_suffix('p')?
+                    .parse()
+                    .ok()
             })
             .collect();
         numbers.extend(
@@ -152,8 +161,12 @@ pub fn caps(descriptors: &Device, profile: &DeviceProfile) -> Option<Caps> {
 
     let mut formats: Vec<FormatRates> = Vec::new();
     for alt in &pcm {
-        let mut rates: Vec<RateInterval> =
-            alt.rates.discrete.iter().map(|&r| RateInterval::single(r)).collect();
+        let mut rates: Vec<RateInterval> = alt
+            .rates
+            .discrete
+            .iter()
+            .map(|&r| RateInterval::single(r))
+            .collect();
         if let Some((min, max)) = alt.rates.range {
             rates.push(RateInterval { min, max, step: 1 });
         }
@@ -162,7 +175,10 @@ pub fn caps(descriptors: &Device, profile: &DeviceProfile) -> Option<Caps> {
         }
         match formats.iter_mut().find(|f| f.format == alt.format) {
             Some(known) => known.rates.0.extend(rates),
-            None => formats.push(FormatRates { format: alt.format, rates: RateSet(rates) }),
+            None => formats.push(FormatRates {
+                format: alt.format,
+                rates: RateSet(rates),
+            }),
         }
     }
     formats.sort_unstable_by_key(|f| f.format);
@@ -297,7 +313,10 @@ Capture:
         fs::write(sys.join("../usb/0/serial"), "NOLEER1\n").unwrap();
         let found = enumerate(&proc, &sys);
         let keys: Vec<String> = found.iter().map(|d| d.key().as_str().to_string()).collect();
-        assert_eq!(keys, ["CARD=PCH", "USB=2972:0035:FA101293", "USB=2972:0035"]);
+        assert_eq!(
+            keys,
+            ["CARD=PCH", "USB=2972:0035:FA101293", "USB=2972:0035"]
+        );
         assert_eq!(found[2].ident.serial, Serial::Absent);
     }
 
@@ -309,13 +328,30 @@ Capture:
             fs::write(sys.join("../usb/1/serial"), raw).unwrap();
             enumerate(&proc, &sys)[1].clone()
         };
-        for generic in ["0000", "00000001", "12345678", "0123456789ABCDEF", "ffffffff"] {
+        for generic in [
+            "0000",
+            "00000001",
+            "12345678",
+            "0123456789ABCDEF",
+            "ffffffff",
+        ] {
             let found = serial(generic.as_bytes());
-            assert_eq!(found.ident.serial, Serial::Generic(generic.into()), "{generic}");
+            assert_eq!(
+                found.ident.serial,
+                Serial::Generic(generic.into()),
+                "{generic}"
+            );
             assert_eq!(found.key().as_str(), "USB=2972:0035");
         }
         let long = "A1".repeat(64);
-        for bad in [&b""[..], b"  \n", b"AB CD", b"AB\0CD", b"\xff\xfe", long.as_bytes()] {
+        for bad in [
+            &b""[..],
+            b"  \n",
+            b"AB CD",
+            b"AB\0CD",
+            b"\xff\xfe",
+            long.as_bytes(),
+        ] {
             let found = serial(bad);
             assert!(matches!(found.ident.serial, Serial::Invalid(_)), "{bad:?}");
             assert_eq!(found.key().as_str(), "USB=2972:0035");
@@ -338,13 +374,19 @@ Capture:
 
     /// Lo que publica el kernel, recortado.
     fn info(id: &str, name: &str) -> String {
-        format!("card: 0\ndevice: 0\nstream: PLAYBACK\nid: {id}\nname: {name}\nsubname: subdevice #0\n")
+        format!(
+            "card: 0\ndevice: 0\nstream: PLAYBACK\nid: {id}\nname: {name}\nsubname: subdevice #0\n"
+        )
     }
 
     #[test]
     fn the_alsa_pcm_name_is_read_from_proc() {
         let root = proc("pcmname");
-        fs::write(root.join("card0/pcm0p/info"), info("CS4206 Analog", "CS4206 Analog")).unwrap();
+        fs::write(
+            root.join("card0/pcm0p/info"),
+            info("CS4206 Analog", "CS4206 Analog"),
+        )
+        .unwrap();
         fs::create_dir_all(root.join("card0/pcm3p")).unwrap();
         fs::write(root.join("card0/pcm3p/info"), info("HDMI 0", "Smart M50D")).unwrap();
         // Ilegible como texto: no se inventa nada.
@@ -373,7 +415,10 @@ Capture:
         let off = enumerate(&root, &sys("monitor")).remove(0);
         assert_eq!(off.pcm_name.as_deref(), Some("HDMI 0"));
         assert_ne!(on.pcm_name, off.pcm_name);
-        assert_eq!((&on.ident, on.device, &on.path), (&off.ident, off.device, &off.path));
+        assert_eq!(
+            (&on.ident, on.device, &on.path),
+            (&off.ident, off.device, &off.path)
+        );
     }
 
     #[test]
@@ -399,10 +444,16 @@ Capture:
         device.ident.serial = Serial::Usable("UNIDAD1".into());
         let known = device.caps(&blank).unwrap();
         // Los ocho canales del altset de prueba alcanzan para estéreo.
-        assert_eq!((known.native_rates, known.dop), (vec![352_800], DopRates::default()));
+        assert_eq!(
+            (known.native_rates, known.dop),
+            (vec![352_800], DopRates::default())
+        );
         device.ident.usbid = None;
         let unknown = device.caps(&blank).unwrap();
-        assert_eq!((unknown.native_rates, unknown.dop), (Vec::new(), DopRates::default()));
+        assert_eq!(
+            (unknown.native_rates, unknown.dop),
+            (Vec::new(), DopRates::default())
+        );
     }
 
     #[test]

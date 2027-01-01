@@ -121,7 +121,9 @@ export component LibraryPanel inherits Rectangle {
             Text {
                 text: I18n.t.library-folders;
                 color: Theme.gold;
-                font-size: 14px;
+                font-family: "Cinzel";
+                font-size: 15px;
+                letter-spacing: 2px;
                 font-weight: 700;
             }
             for root-item[idx] in LibraryState.roots: HorizontalLayout {

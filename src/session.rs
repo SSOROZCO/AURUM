@@ -280,7 +280,9 @@ pub enum Why {
 }
 
 fn route(previous: Option<&Attempt>, now: &Attempt, reused: bool) -> Route {
-    let Some(old) = previous else { return Route::First };
+    let Some(old) = previous else {
+        return Route::First;
+    };
     if reused {
         return Route::Reused;
     }
@@ -321,7 +323,9 @@ impl Fallback {
         };
         let (from, to) = (self.from, self.to);
         if es {
-            format!("BRÚGV no puede pasar de {from} Hz a {to} Hz ({why}); se usa el servidor de sonido")
+            format!(
+                "BRÚGV no puede pasar de {from} Hz a {to} Hz ({why}); se usa el servidor de sonido"
+            )
         } else {
             format!("BRÚGV cannot convert {from} Hz to {to} Hz ({why}); using the sound server")
         }
@@ -363,7 +367,9 @@ pub enum Step {
 enum Phase {
     Streaming,
     /// Todo escrito: se espera a que quede poco antes de drenar.
-    Draining { last: Option<(u64, Instant)> },
+    Draining {
+        last: Option<(u64, Instant)>,
+    },
 }
 
 struct Track {
@@ -654,7 +660,10 @@ impl Session {
             }
             return Step::Worked;
         }
-        let end = track.pending.len().min(track.offset + CHUNK * track.channels);
+        let end = track
+            .pending
+            .len()
+            .min(track.offset + CHUNK * track.channels);
         match self.engine.write(&track.pending.block(track.offset, end)) {
             Ok(written) if written.samples == 0 => Step::Waiting,
             Ok(written) => {
@@ -731,14 +740,26 @@ impl Session {
         if self.track.is_none() {
             return Err(SessionError::NoTrack);
         }
-        let result = if paused { self.engine.pause() } else { self.engine.resume() };
+        let result = if paused {
+            self.engine.pause()
+        } else {
+            self.engine.resume()
+        };
         match result {
             Ok(()) => {
                 // El reloj del drenaje no cuenta el tiempo en pausa.
-                if let Some(Track { phase: Phase::Draining { last }, .. }) = &mut self.track {
+                if let Some(Track {
+                    phase: Phase::Draining { last },
+                    ..
+                }) = &mut self.track
+                {
                     *last = None;
                 }
-                self.state = if paused { State::Paused } else { State::Playing };
+                self.state = if paused {
+                    State::Paused
+                } else {
+                    State::Playing
+                };
                 Ok(())
             }
             // Si el dispositivo se fue no hay ruta; si no, sigue como estaba.
@@ -757,7 +778,10 @@ impl Session {
         if let Some(total) = track.total
             && frame > total
         {
-            return Err(SessionError::Decode(DecodeError::SeekOutOfRange { frame, total }));
+            return Err(SessionError::Decode(DecodeError::SeekOutOfRange {
+                frame,
+                total,
+            }));
         }
         if track.commands.send(Command::Seek(frame)).is_err() {
             return Err(self.fail(SessionError::DecoderDied));
@@ -898,10 +922,19 @@ mod tests {
         }
     }
 
-    type Running = (Consumer, Sender<Command>, Receiver<Report>, thread::JoinHandle<()>);
+    type Running = (
+        Consumer,
+        Sender<Command>,
+        Receiver<Report>,
+        thread::JoinHandle<()>,
+    );
 
     fn start(blocks: usize, end: Option<DecodeError>, frames: usize) -> Running {
-        let source = Blocks { blocks, end, data: Vec::new() };
+        let source = Blocks {
+            blocks,
+            end,
+            data: Vec::new(),
+        };
         let (producer, consumer) = ring(SampleKind::S16, 2, frames).unwrap();
         let (alive, watch) = channel();
         let (reports, inbox) = channel();
@@ -925,7 +958,10 @@ mod tests {
 
     #[test]
     fn decoder_thread_fills_a_small_ring_and_reports_before_the_end() {
-        let cut = DecodeError::Truncated { expected: 2000, got: 1000 };
+        let cut = DecodeError::Truncated {
+            expected: 2000,
+            got: 1000,
+        };
         let (mut ring, alive, reports, thread) = start(10, Some(cut.clone()), 256);
         assert_eq!(drain(&mut ring), 1000);
         // Quien ve el fin ya tiene el motivo.
@@ -996,7 +1032,10 @@ mod session_tests {
                 _ => false,
             };
             let written = self.inner.write(block)?;
-            self.log.lock().unwrap().push(Op::Write(written.samples / 2, zero));
+            self.log
+                .lock()
+                .unwrap()
+                .push(Op::Write(written.samples / 2, zero));
             Ok(written)
         }
         fn momentary_hz(&mut self) -> Option<f64> {
@@ -1040,7 +1079,10 @@ mod session_tests {
 
     fn caps() -> Caps {
         Caps {
-            formats: Caps::uniform(&[SampleFormat::S32Le], &RateSet::discrete(&[44_100, 48_000])),
+            formats: Caps::uniform(
+                &[SampleFormat::S32Le],
+                &RateSet::discrete(&[44_100, 48_000]),
+            ),
             max_channels: 2,
             native_dsd: false,
             native_rates: Vec::new(),
@@ -1051,7 +1093,10 @@ mod session_tests {
     }
 
     fn opted() -> Policy {
-        Policy { exclusive: true, ..Policy::default() }
+        Policy {
+            exclusive: true,
+            ..Policy::default()
+        }
     }
 
     fn rig() -> Rig {
@@ -1060,18 +1105,36 @@ mod session_tests {
             let inner = FakeSink::new(DevicePath("hw:T".into()), caps, Script::new());
             let held = inner.held();
             let log = Arc::new(Mutex::new(Vec::new()));
-            (Tap { inner, log: log.clone(), pending: pending.clone() }, log, held)
+            (
+                Tap {
+                    inner,
+                    log: log.clone(),
+                    pending: pending.clone(),
+                },
+                log,
+                held,
+            )
         };
         let (ex, exclusive, held) = tap(caps());
         // El servidor acepta también el formato del archivo.
         let mut any = caps();
         any.formats = Caps::uniform(
             &[SampleFormat::S32Le, SampleFormat::S16Le],
-            &RateSet(vec![RateInterval { min: 8000, max: 192_000, step: 1 }]),
+            &RateSet(vec![RateInterval {
+                min: 8000,
+                max: 192_000,
+                step: 1,
+            }]),
         );
         let (sv, server, _) = tap(any);
         let session = Session::new(Engine::new(Box::new(ex), Box::new(sv)));
-        Rig { session, exclusive, server, pending, held }
+        Rig {
+            session,
+            exclusive,
+            server,
+            pending,
+            held,
+        }
     }
 
     /// Origen de guion: entrega lo que se le manda por el canal; si el
@@ -1113,7 +1176,14 @@ mod session_tests {
 
     fn scripted(rate: u32) -> (Sender<Result<usize, DecodeError>>, Scripted) {
         let (feed, inbox) = channel();
-        (feed, Scripted { rate, inbox, buffer: Vec::new() })
+        (
+            feed,
+            Scripted {
+                rate,
+                inbox,
+                buffer: Vec::new(),
+            },
+        )
     }
 
     /// Un tema entero de `frames` cuadros.
@@ -1157,10 +1227,14 @@ mod session_tests {
     }
 
     fn written(log: &Arc<Mutex<Vec<Op>>>) -> usize {
-        log.lock().unwrap().iter().map(|op| match op {
-            Op::Write(n, _) => *n,
-            _ => 0,
-        }).sum()
+        log.lock()
+            .unwrap()
+            .iter()
+            .map(|op| match op {
+                Op::Write(n, _) => *n,
+                _ => 0,
+            })
+            .sum()
     }
 
     fn count(log: &Arc<Mutex<Vec<Op>>>, op: Op) -> usize {
@@ -1209,16 +1283,26 @@ mod session_tests {
     fn a_dsd_source_is_read_after_the_rung_is_known() {
         let caps = Caps {
             formats: Caps::uniform(&[SampleFormat::S32Le], &RateSet::discrete(&[176_400])),
-            dop: crate::hal::DopRates { confirmed: vec![2_822_400], rejected: Vec::new() },
+            dop: crate::hal::DopRates {
+                confirmed: vec![2_822_400],
+                rejected: Vec::new(),
+            },
             ..caps()
         };
         let device = DevicePath("hw:CARD=Q1,DEV=0".into());
         let sink = || Box::new(FakeSink::new(device.clone(), caps.clone(), Script::new()));
         let mut session = Session::new(Engine::new(sink(), sink()));
-        let source = Bits { raw: false, left: 1_000, words: Vec::new() };
+        let source = Bits {
+            raw: false,
+            left: 1_000,
+            words: Vec::new(),
+        };
         session.play_source(source, &caps, &opted()).unwrap();
         assert_eq!(session.attempt().map(|a| a.rung), Some(RungId::Dop));
-        assert_eq!((session.rate(), session.duration()), (Some(176_400), Some(1_000)));
+        assert_eq!(
+            (session.rate(), session.duration()),
+            (Some(176_400), Some(1_000))
+        );
         session.seek(600).unwrap();
         assert_eq!(session.position(), 600);
         let started = Instant::now();
@@ -1226,13 +1310,18 @@ mod session_tests {
             session.step();
         }
         assert_eq!(session.state(), State::Ended);
-        assert_eq!((session.position(), session.stats().frames_written), (1_000, 400));
+        assert_eq!(
+            (session.position(), session.stats().frames_written),
+            (1_000, 400)
+        );
     }
 
     #[test]
     fn play_pause_resume_stop() {
         let mut r = rig();
-        r.session.play_source(track(44_100, 5000), &caps(), &opted()).unwrap();
+        r.session
+            .play_source(track(44_100, 5000), &caps(), &opted())
+            .unwrap();
         run_until(&mut r.session, |s| s.stats().frames_written >= 2048);
         r.session.pause().unwrap();
         let before = written(&r.exclusive);
@@ -1246,17 +1335,24 @@ mod session_tests {
         r.session.stop();
         assert!(!r.held.load(Ordering::SeqCst));
         assert_eq!(r.session.state(), State::Idle);
-        assert_eq!(r.session.take_events(), [Event::Started(Route::First), Event::Stopped]);
+        assert_eq!(
+            r.session.take_events(),
+            [Event::Started(Route::First), Event::Stopped]
+        );
     }
 
     #[test]
     fn natural_end_delivers_the_resampler_tail_and_drains() {
         // 88,2k no está en las capacidades: trabaja BRÚGV a 44,1k.
         let mut r = rig();
-        r.session.play_source(track(88_200, 5000), &caps(), &opted()).unwrap();
+        r.session
+            .play_source(track(88_200, 5000), &caps(), &opted())
+            .unwrap();
         run_until(&mut r.session, |s| s.state() == State::Ended);
         // 2500 del tema más la cola del filtro.
-        let tail = Resampler::new(88_200, 44_100, 2, CHUNK).unwrap().latency_output_frames();
+        let tail = Resampler::new(88_200, 44_100, 2, CHUNK)
+            .unwrap()
+            .latency_output_frames();
         assert!(tail > 0);
         assert_eq!(written(&r.exclusive), 2500 + tail);
         assert_eq!(count(&r.exclusive, Op::Drain), 1);
@@ -1264,14 +1360,20 @@ mod session_tests {
         assert!(r.session.verdict().reasons().contains(&Reason::Resampled));
         assert_eq!(r.session.position(), 5000);
         assert!(r.session.take_events().ends_with(&[Event::NaturalEnd]));
-        assert!(r.held.load(Ordering::SeqCst), "queda tomado para el siguiente");
+        assert!(
+            r.held.load(Ordering::SeqCst),
+            "queda tomado para el siguiente"
+        );
 
         // Con un archivo y el decodificador de verdad.
         let path = wav("fin", 3000);
         r.session.play(&path, &caps(), &opted()).unwrap();
         run_until(&mut r.session, |s| s.state() == State::Ended);
         assert_eq!(written(&r.exclusive), 2500 + tail + 3000);
-        assert_eq!((r.session.position(), r.session.duration()), (3000, Some(3000)));
+        assert_eq!(
+            (r.session.position(), r.session.duration()),
+            (3000, Some(3000))
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -1308,7 +1410,10 @@ mod session_tests {
 
         // Cortado a mitad: suena lo que hay y no cuenta como fin natural.
         let (feed, source) = scripted(44_100);
-        let cut = DecodeError::Truncated { expected: 900, got: 500 };
+        let cut = DecodeError::Truncated {
+            expected: 900,
+            got: 500,
+        };
         feed.send(Ok(500)).unwrap();
         feed.send(Err(cut.clone())).unwrap();
         r.session.take_events();
@@ -1327,7 +1432,9 @@ mod session_tests {
     fn next_track_reuses_the_pcm_or_says_why_not() {
         let mut r = rig();
         let play = |r: &mut Rig, rate| {
-            r.session.play_source(track(rate, 500), &caps(), &opted()).unwrap();
+            r.session
+                .play_source(track(rate, 500), &caps(), &opted())
+                .unwrap();
             run_until(&mut r.session, |s| s.state() == State::Ended);
             r.session.take_events()[0].clone()
         };
@@ -1336,7 +1443,10 @@ mod session_tests {
         assert_eq!(count(&r.exclusive, Op::Prepare), 1);
         // El anterior se drenó antes: el flush de reutilizar no corta audio.
         assert_eq!(written(&r.exclusive), 1000);
-        assert_eq!(play(&mut r, 48_000), Event::Started(Route::Reprepared(Why::Rate)));
+        assert_eq!(
+            play(&mut r, 48_000),
+            Event::Started(Route::Reprepared(Why::Rate))
+        );
         assert_eq!(count(&r.exclusive, Op::Prepare), 2);
 
         // 44101 pide una tabla imposible: se declara y va por compartido.
@@ -1353,7 +1463,9 @@ mod session_tests {
     #[test]
     fn without_opt_in_hardware_is_never_touched() {
         let mut r = rig();
-        r.session.play_source(track(44_100, 500), &caps(), &Policy::default()).unwrap();
+        r.session
+            .play_source(track(44_100, 500), &caps(), &Policy::default())
+            .unwrap();
         run_until(&mut r.session, |s| s.state() == State::Ended);
         assert!(r.exclusive.lock().unwrap().is_empty());
         assert_eq!(written(&r.server), 500);
@@ -1405,24 +1517,34 @@ mod session_tests {
     }
 
     fn ramp_source(rate: u32, total: u64) -> Ramp {
-        Ramp { rate, at: 0, total, sought: false, buffer: Vec::new() }
+        Ramp {
+            rate,
+            at: 0,
+            total,
+            sought: false,
+            buffer: Vec::new(),
+        }
     }
 
     /// Cuadros escritos después del último `flush` y si alguno traía ceros.
     fn after_flush(log: &Arc<Mutex<Vec<Op>>>) -> (usize, bool) {
         let log = log.lock().unwrap();
         let from = log.iter().rposition(|op| *op == Op::Flush).unwrap();
-        log[from..].iter().fold((0, false), |(frames, old), op| match op {
-            Op::Write(n, zero) => (frames + n, old || *zero),
-            _ => (frames, old),
-        })
+        log[from..]
+            .iter()
+            .fold((0, false), |(frames, old), op| match op {
+                Op::Write(n, zero) => (frames + n, old || *zero),
+                _ => (frames, old),
+            })
     }
 
     #[test]
     fn seek_never_lets_old_audio_through() {
         // Mucho más largo que el anillo: el salto lo encuentra lleno.
         let mut r = rig();
-        r.session.play_source(ramp_source(44_100, 200_000), &caps(), &opted()).unwrap();
+        r.session
+            .play_source(ramp_source(44_100, 200_000), &caps(), &opted())
+            .unwrap();
         run_until(&mut r.session, |s| s.stats().frames_written >= 2048);
         r.session.seek(150_000).unwrap();
         run_until(&mut r.session, |s| s.state() == State::Ended);
@@ -1439,26 +1561,38 @@ mod session_tests {
         );
         let sink = |script| Box::new(FakeSink::new(device.clone(), caps(), script));
         let mut session = Session::new(Engine::new(sink(script), sink(Script::new())));
-        session.play_source(ramp_source(44_100, 10_000), &caps(), &opted()).unwrap();
+        session
+            .play_source(ramp_source(44_100, 10_000), &caps(), &opted())
+            .unwrap();
         run_until(&mut session, |s| s.state() == State::Failed);
         let verdict = session.verdict();
         assert_eq!(verdict.severity(), Severity::Degraded);
-        assert!(verdict.reasons().contains(&Reason::DeviceOpenFailed), "{verdict:?}");
+        assert!(
+            verdict.reasons().contains(&Reason::DeviceOpenFailed),
+            "{verdict:?}"
+        );
     }
 
     #[test]
     fn position_is_consistent_after_seek() {
         // A 88,2k trabaja BRÚGV: si no se reiniciara, sobrarían cuadros.
         let mut r = rig();
-        r.session.play_source(ramp_source(88_200, 100_000), &caps(), &opted()).unwrap();
+        r.session
+            .play_source(ramp_source(88_200, 100_000), &caps(), &opted())
+            .unwrap();
         run_until(&mut r.session, |s| s.stats().frames_written >= 1024);
         let out = r.session.seek(100_001).unwrap_err();
-        assert!(matches!(out, SessionError::Decode(DecodeError::SeekOutOfRange { .. })));
+        assert!(matches!(
+            out,
+            SessionError::Decode(DecodeError::SeekOutOfRange { .. })
+        ));
         assert_eq!(count(&r.exclusive, Op::Flush), 0);
         r.session.seek(60_000).unwrap();
         assert_eq!(r.session.position(), 60_000);
         run_until(&mut r.session, |s| s.state() == State::Ended);
-        let tail = Resampler::new(88_200, 44_100, 2, CHUNK).unwrap().latency_output_frames();
+        let tail = Resampler::new(88_200, 44_100, 2, CHUNK)
+            .unwrap()
+            .latency_output_frames();
         assert_eq!(after_flush(&r.exclusive).0, 20_000 + tail);
         assert_eq!(r.session.position(), 100_000);
     }

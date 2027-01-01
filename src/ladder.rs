@@ -102,7 +102,9 @@ fn dop_carrier(dsd_rate: u32, caps: &Caps) -> Option<u32> {
 
 /// DoP se habría intentado, pero nadie confirmó que en este DAC sea música.
 pub fn dop_unconfirmed(intent: &Intent, caps: &Caps, policy: &Policy) -> bool {
-    let Some(dsd_rate) = intent.dsd_rate else { return false };
+    let Some(dsd_rate) = intent.dsd_rate else {
+        return false;
+    };
     policy.exclusive
         && untouched(policy)
         && intent.channels > 0
@@ -139,7 +141,12 @@ pub fn ladder(intent: &Intent, caps: &Caps, policy: &Policy, device: &DevicePath
             && caps.native_rates.contains(&rate)
             && !caps.degraded_dsd_rates.contains(&dsd_rate)
         {
-            out.push(exclusive(RungId::Native, rate, SampleFormat::DsdU32Be, None));
+            out.push(exclusive(
+                RungId::Native,
+                rate,
+                SampleFormat::DsdU32Be,
+                None,
+            ));
         }
         // DoP está implementado pero no se ofrece, a propósito: nada en AURUM
         // guarda la confirmación, así que este escalón no se alcanza.
@@ -161,7 +168,12 @@ pub fn ladder(intent: &Intent, caps: &Caps, policy: &Policy, device: &DevicePath
         if pick_pcm_format(&at_file, bits).is_none() {
             if let Some(rate) = resample_rate(caps, intent.file_rate, bits) {
                 if let Some(format) = lossless_at(caps, rate, bits) {
-                    out.push(exclusive(RungId::Resampled, rate, format, Some(Resampler::Brugv)));
+                    out.push(exclusive(
+                        RungId::Resampled,
+                        rate,
+                        format,
+                        Some(Resampler::Brugv),
+                    ));
                 }
             }
         }
@@ -173,7 +185,11 @@ pub fn ladder(intent: &Intent, caps: &Caps, policy: &Policy, device: &DevicePath
         rung: RungId::Shared,
         target: Target::Server,
         rate: intent.file_rate,
-        format: if dsd { SampleFormat::S32Le } else { file_format(bits) },
+        format: if dsd {
+            SampleFormat::S32Le
+        } else {
+            file_format(bits)
+        },
         channels: intent.channels,
         resampler: None,
         dsp: policy.dsp.clone(),
@@ -225,7 +241,10 @@ mod tests {
     }
 
     fn resampled(intent: &Intent, caps: &Caps) -> Option<u32> {
-        steps(intent, caps).iter().find(|s| s.0 == Resampled).map(|s| s.1)
+        steps(intent, caps)
+            .iter()
+            .find(|s| s.0 == Resampled)
+            .map(|s| s.1)
     }
 
     #[test]
@@ -271,7 +290,10 @@ mod tests {
     #[test]
     fn truncated_takes_the_widest_below_the_source() {
         let c = caps(&[S16Le, S24_3Le, S24Le], &[96_000]);
-        assert_eq!(steps(&intent(96_000, 32), &c)[0], (Truncated, 96_000, S24Le));
+        assert_eq!(
+            steps(&intent(96_000, 32), &c)[0],
+            (Truncated, 96_000, S24Le)
+        );
         let c = caps(&[S16Le], &[96_000]);
         assert_eq!(
             steps(&intent(96_000, 24), &c),
@@ -281,8 +303,15 @@ mod tests {
 
     /// Tasas canónicas hasta `max`.
     fn upto(format: SampleFormat, max: u32) -> FormatRates {
-        let rates: Vec<u32> = CANONICAL_RATES.iter().copied().filter(|&r| r <= max).collect();
-        FormatRates { format, rates: RateSet::discrete(&rates) }
+        let rates: Vec<u32> = CANONICAL_RATES
+            .iter()
+            .copied()
+            .filter(|&r| r <= max)
+            .collect();
+        FormatRates {
+            format,
+            rates: RateSet::discrete(&rates),
+        }
     }
 
     #[test]
@@ -298,7 +327,11 @@ mod tests {
         c.formats.push(upto(S16Le, 384_000));
         assert_eq!(
             steps(&intent(192_000, 24), &c),
-            [(Exact, 192_000, S32Le), (Truncated, 192_000, S16Le), (Shared, 192_000, S24_3Le)]
+            [
+                (Exact, 192_000, S32Le),
+                (Truncated, 192_000, S16Le),
+                (Shared, 192_000, S24_3Le)
+            ]
         );
     }
 
@@ -385,7 +418,10 @@ mod tests {
         Caps {
             native_dsd: true,
             native_rates: vec![88_200, 176_400, 352_800],
-            dop: DopRates { confirmed: vec![2_822_400, 5_644_800], rejected: Vec::new() },
+            dop: DopRates {
+                confirmed: vec![2_822_400, 5_644_800],
+                rejected: Vec::new(),
+            },
             degraded_dsd_rates: Vec::new(),
             ..FakeCaps::q1(true)
         }
@@ -395,7 +431,11 @@ mod tests {
     fn dsd_tries_native_then_dop_then_criba() {
         assert_eq!(
             steps(&dsd(2_822_400), &dsd_caps()),
-            [(Native, 88_200, DsdU32Be), (Dop, 176_400, S32Le), (Shared, 88_200, S32Le)]
+            [
+                (Native, 88_200, DsdU32Be),
+                (Dop, 176_400, S32Le),
+                (Shared, 88_200, S32Le)
+            ]
         );
         // DSD256 pediría 705,6 kHz de portadora DoP.
         assert_eq!(
@@ -409,7 +449,10 @@ mod tests {
         let mut c = dsd_caps();
         c.degraded_dsd_rates = vec![2_822_400];
         assert_eq!(steps(&dsd(2_822_400), &c)[0].0, Dop);
-        c.dop = DopRates { confirmed: Vec::new(), rejected: vec![2_822_400] };
+        c.dop = DopRates {
+            confirmed: Vec::new(),
+            rejected: vec![2_822_400],
+        };
         assert_eq!(steps(&dsd(2_822_400), &c), [(Shared, 88_200, S32Le)]);
         let mut c = dsd_caps();
         c.native_rates.clear();
@@ -433,28 +476,50 @@ mod tests {
     fn dsd_source_falls_to_shared() {
         let mut dsd = intent(176_400, 1);
         dsd.dsd_rate = Some(2_822_400);
-        let caps = Caps { native_rates: Vec::new(), ..FakeCaps::q1(true) };
+        let caps = Caps {
+            native_rates: Vec::new(),
+            ..FakeCaps::q1(true)
+        };
         assert_eq!(steps(&dsd, &caps), [(Shared, 176_400, S32Le)]);
     }
 
     #[test]
     fn dop_is_offered_only_when_confirmed() {
-        let no_native = |dop| Caps { native_rates: Vec::new(), dop, ..dsd_caps() };
+        let no_native = |dop| Caps {
+            native_rates: Vec::new(),
+            dop,
+            ..dsd_caps()
+        };
         let rate = 2_822_400;
         let criba = [(Shared, 88_200, S32Le)];
         assert_eq!(steps(&dsd(rate), &no_native(DopRates::default())), criba);
-        let rejected = DopRates { confirmed: Vec::new(), rejected: vec![rate] };
+        let rejected = DopRates {
+            confirmed: Vec::new(),
+            rejected: vec![rate],
+        };
         assert_eq!(steps(&dsd(rate), &no_native(rejected)), criba);
         // La confirmación es por tasa: la de DSD128 no vale para DSD64.
-        let other = DopRates { confirmed: vec![5_644_800], rejected: Vec::new() };
+        let other = DopRates {
+            confirmed: vec![5_644_800],
+            rejected: Vec::new(),
+        };
         assert_eq!(steps(&dsd(rate), &no_native(other)), criba);
-        let clean = DopRates { confirmed: vec![rate], rejected: Vec::new() };
-        assert_eq!(steps(&dsd(rate), &no_native(clean))[0], (Dop, 176_400, S32Le));
+        let clean = DopRates {
+            confirmed: vec![rate],
+            rejected: Vec::new(),
+        };
+        assert_eq!(
+            steps(&dsd(rate), &no_native(clean))[0],
+            (Dop, 176_400, S32Le)
+        );
     }
 
     #[test]
     fn dop_is_flagged_as_unconfirmed_only_when_it_would_have_been_tried() {
-        let caps = Caps { dop: DopRates::default(), ..dsd_caps() };
+        let caps = Caps {
+            dop: DopRates::default(),
+            ..dsd_caps()
+        };
         let mut quiet = opted();
         quiet.dsp.volume_db = -6.0;
         assert!(dop_unconfirmed(&dsd(2_822_400), &caps, &opted()));
@@ -469,9 +534,11 @@ mod tests {
     #[test]
     fn q1_offers_native_dsd_from_64_to_256() {
         let q1 = FakeCaps::q1(true);
-        for (dsd_rate, carrier) in
-            [(2_822_400, 88_200), (5_644_800, 176_400), (11_289_600, 352_800)]
-        {
+        for (dsd_rate, carrier) in [
+            (2_822_400, 88_200),
+            (5_644_800, 176_400),
+            (11_289_600, 352_800),
+        ] {
             assert_eq!(steps(&dsd(dsd_rate), &q1)[0], (Native, carrier, DsdU32Be));
         }
     }

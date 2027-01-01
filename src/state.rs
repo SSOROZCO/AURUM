@@ -95,7 +95,8 @@ impl SortState {
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
                 seed.hash(&mut hasher);
                 path.hash(&mut hasher);
-                self.shuffle_keys.insert(path.to_string(), hasher.finish() | 1);
+                self.shuffle_keys
+                    .insert(path.to_string(), hasher.finish() | 1);
             }
         }
     }

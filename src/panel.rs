@@ -42,12 +42,20 @@ pub struct DsdRates {
 /// La etiqueta de tasa de un tema DSD. Vacía mientras no se sabe el camino:
 /// antes de `play` la pantalla dice solo DSF o DFF.
 pub fn rate_label(panel: &Panel) -> String {
-    let Panel::Report(report) = panel else { return String::new() };
-    let Some(rates) = report.dsd else { return String::new() };
+    let Panel::Report(report) = panel else {
+        return String::new();
+    };
+    let Some(rates) = report.dsd else {
+        return String::new();
+    };
     match report.verdict.dsd_path() {
         DsdOutput::None => String::new(),
         DsdOutput::Native | DsdOutput::Dop => {
-            let base = if rates.file % 44_100 == 0 { 44_100 } else { 48_000 };
+            let base = if rates.file % 44_100 == 0 {
+                44_100
+            } else {
+                48_000
+            };
             format!("DSD{}", rates.file / base)
         }
         DsdOutput::Pcm if rates.output % 1000 == 0 => format!("{} kHz", rates.output / 1000),
@@ -184,9 +192,17 @@ fn rank(finding: &Finding) -> u8 {
 
 pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
     let report = match panel {
-        Panel::Hidden => return View { level: HIDDEN, ..View::default() },
+        Panel::Hidden => {
+            return View {
+                level: HIDDEN,
+                ..View::default()
+            };
+        }
         Panel::Measuring => {
-            return View { level: MEASURING, ..View::default() };
+            return View {
+                level: MEASURING,
+                ..View::default()
+            };
         }
         Panel::Released => {
             return View {
@@ -290,7 +306,13 @@ mod tests {
     use crate::verdict::{Facts, Failure, Reason, assess};
 
     fn report(verdict: PathVerdict) -> Report {
-        Report { verdict, fallback: None, device: None, reconfirm: false, dsd: None }
+        Report {
+            verdict,
+            fallback: None,
+            device: None,
+            reconfirm: false,
+            dsd: None,
+        }
     }
 
     fn shown(facts: Facts) -> Panel {
@@ -300,11 +322,20 @@ mod tests {
     #[test]
     fn only_a_confirmed_exclusive_path_is_green() {
         let exact = view(&shown(Facts::default()), i18n::Lang::EnGb);
-        assert_eq!((exact.level, exact.headline.as_str()), (GREEN, "BIT-PERFECT"));
+        assert_eq!(
+            (exact.level, exact.headline.as_str()),
+            (GREEN, "BIT-PERFECT")
+        );
         // Sin hw_params no hay verde.
-        let unconfirmed = Facts { negotiated_rate: None, ..Facts::default() };
+        let unconfirmed = Facts {
+            negotiated_rate: None,
+            ..Facts::default()
+        };
         assert_ne!(view(&shown(unconfirmed), i18n::Lang::EnGb).level, GREEN);
-        let shared = Facts { exclusive: false, ..Facts::default() };
+        let shared = Facts {
+            exclusive: false,
+            ..Facts::default()
+        };
         let shared = view(&shown(shared), i18n::Lang::EnGb);
         assert_ne!(shared.level, GREEN);
         assert!(shared.detail.contains("PipeWire"));
@@ -312,7 +343,11 @@ mod tests {
 
     #[test]
     fn worst_reason_comes_first_in_both_languages() {
-        let facts = Facts { exclusive: false, xruns: 1, ..Facts::default() };
+        let facts = Facts {
+            exclusive: false,
+            xruns: 1,
+            ..Facts::default()
+        };
         let panel = shown(facts);
         let en = view(&panel, i18n::Lang::EnGb);
         let es = view(&panel, i18n::Lang::EsRp);
@@ -333,7 +368,10 @@ mod tests {
             to: 44_100,
             cause: ResampleError::TooLarge { coefficients: 9 },
         };
-        let report = Report { fallback: Some(fallback), ..report(assess(&facts)) };
+        let report = Report {
+            fallback: Some(fallback),
+            ..report(assess(&facts))
+        };
         let text = view(&Panel::Report(report), i18n::Lang::EsRp).detail;
         assert!(text.contains("44101"));
         assert!(text.contains(&format!("Antes: {}", Reason::DeviceBusy.describe_es())));
@@ -372,16 +410,24 @@ mod tests {
         assert_eq!(en.headline, "Could not play this track");
         assert_eq!(es.headline, "No se pudo reproducir el tema");
         assert!(en.detail.starts_with("Press play") && en.detail.contains("could not be opened"));
-        assert!(es.detail.starts_with("Pulse reproducir") && es.detail.contains("no se pudo abrir"));
+        assert!(
+            es.detail.starts_with("Pulse reproducir") && es.detail.contains("no se pudo abrir")
+        );
         let seek = SessionError::Decode(DecodeError::Seek("x".into()));
-        let seek = view(&Panel::Failed(Failed::new(Stage::Playing, seek)), i18n::Lang::EsRp);
+        let seek = view(
+            &Panel::Failed(Failed::new(Stage::Playing, seek)),
+            i18n::Lang::EsRp,
+        );
         assert_eq!(seek.headline, "No se pudo saltar");
     }
 
     #[test]
     fn a_released_device_is_said_in_both_languages() {
         let en = view(&Panel::Released, i18n::Lang::EnGb);
-        assert_eq!((en.level, en.headline.as_str()), (RELEASED, "Device released, position kept"));
+        assert_eq!(
+            (en.level, en.headline.as_str()),
+            (RELEASED, "Device released, position kept")
+        );
         let es = view(&Panel::Released, i18n::Lang::EsRp);
         assert_eq!(es.headline, "Dispositivo liberado, posición guardada");
     }
@@ -393,20 +439,30 @@ mod tests {
             server_node: Some("alsa_output.usb-largo.analog-stereo".into()),
             ..Facts::default()
         };
-        let named = Report { device: Some("Mi DAC".into()), ..report(assess(&facts)) };
+        let named = Report {
+            device: Some("Mi DAC".into()),
+            ..report(assess(&facts))
+        };
         let text = view(&Panel::Report(named), i18n::Lang::EnGb).detail;
         assert!(text.contains("Mi DAC") && !text.contains("alsa_output"));
     }
 
     #[test]
     fn a_pending_confirmation_is_said_first() {
-        let pending = Report { reconfirm: true, ..report(assess(&Facts::default())) };
+        let pending = Report {
+            reconfirm: true,
+            ..report(assess(&Facts::default()))
+        };
         let text = view(&Panel::Report(pending), i18n::Lang::EsRp).detail;
         assert!(text.starts_with("El modo exclusivo queda apagado"));
     }
 
     fn dsd(output: DsdOutput) -> Facts {
-        Facts { dsd_source: true, dsd_output: output, ..Facts::default() }
+        Facts {
+            dsd_source: true,
+            dsd_output: output,
+            ..Facts::default()
+        }
     }
 
     #[test]
@@ -417,8 +473,16 @@ mod tests {
             (DsdOutput::Pcm, "CRIBA to PCM", "CRIBA a PCM"),
         ] {
             let panel = shown(dsd(output));
-            assert!(view(&panel, i18n::Lang::EnGb).headline.ends_with(&format!("· {en}")));
-            assert!(view(&panel, i18n::Lang::EsRp).headline.ends_with(&format!("· {es}")));
+            assert!(
+                view(&panel, i18n::Lang::EnGb)
+                    .headline
+                    .ends_with(&format!("· {en}"))
+            );
+            assert!(
+                view(&panel, i18n::Lang::EsRp)
+                    .headline
+                    .ends_with(&format!("· {es}"))
+            );
         }
         let pcm = view(&shown(Facts::default()), i18n::Lang::EnGb);
         assert_eq!(pcm.headline, "BIT-PERFECT");
@@ -426,7 +490,11 @@ mod tests {
 
     #[test]
     fn the_unconfirmed_dop_reason_is_not_shown() {
-        let facts = Facts { exclusive: false, dop_unconfirmed: true, ..dsd(DsdOutput::Pcm) };
+        let facts = Facts {
+            exclusive: false,
+            dop_unconfirmed: true,
+            ..dsd(DsdOutput::Pcm)
+        };
         assert!(assess(&facts).reasons().contains(&Reason::DopUnconfirmed));
         let panel = shown(facts);
         for lang in [i18n::Lang::EnGb, i18n::Lang::EsRp] {
@@ -441,7 +509,10 @@ mod tests {
     fn the_rate_label_follows_the_path() {
         let label = |output, file, rate| {
             let dsd_rates = Some(DsdRates { file, output: rate });
-            let report = Report { dsd: dsd_rates, ..report(assess(&dsd(output))) };
+            let report = Report {
+                dsd: dsd_rates,
+                ..report(assess(&dsd(output)))
+            };
             rate_label(&Panel::Report(report))
         };
         assert_eq!(label(DsdOutput::Native, 11_289_600, 352_800), "DSD256");

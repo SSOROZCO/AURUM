@@ -94,7 +94,11 @@ impl RateInterval {
         }
         let below = self.min + (hz - self.min) / step * step;
         let above = below + step;
-        Some(if hz - below < above - hz { below } else { above })
+        Some(if hz - below < above - hz {
+            below
+        } else {
+            above
+        })
     }
 }
 
@@ -155,7 +159,10 @@ impl Caps {
     pub fn uniform(formats: &[SampleFormat], rates: &RateSet) -> Vec<FormatRates> {
         formats
             .iter()
-            .map(|&format| FormatRates { format, rates: rates.clone() })
+            .map(|&format| FormatRates {
+                format,
+                rates: rates.clone(),
+            })
             .collect()
     }
 
@@ -435,7 +442,10 @@ impl Script {
     }
 
     pub fn push(mut self, rung: RungId, point: Point, fault: Fault) -> Self {
-        self.queues.entry((rung, point)).or_default().push_back(fault);
+        self.queues
+            .entry((rung, point))
+            .or_default()
+            .push_back(fault);
         self
     }
 }
@@ -557,10 +567,7 @@ impl FakeSink {
         } else {
             self.caps.supports(a.format, a.rate)
         };
-        if !supported
-            || a.channels == 0
-            || a.channels > self.caps.max_channels
-        {
+        if !supported || a.channels == 0 || a.channels > self.caps.max_channels {
             return Err(SinkError::new(SinkErrorKind::FormatRejected));
         }
         self.check(a.rung, Point::PackProbe)?;
@@ -688,7 +695,10 @@ impl PcmSink for FakeSink {
         self.check(open.rung, Point::Drain)
             .map_err(|e| self.lose_if_gone(e))?;
         self.queued = 0;
-        self.open = Some(Open { paused: false, ..open });
+        self.open = Some(Open {
+            paused: false,
+            ..open
+        });
         Ok(())
     }
 
@@ -784,7 +794,11 @@ mod tests {
     #[test]
     fn fails_twice_and_opens_on_the_third() {
         let busy = Fault::Fail(SinkError::with_errno(SinkErrorKind::Busy, 16));
-        let mut s = sink(Script::new().push(R, Point::Open, busy).push(R, Point::Open, busy));
+        let mut s = sink(
+            Script::new()
+                .push(R, Point::Open, busy)
+                .push(R, Point::Open, busy),
+        );
         for _ in 0..2 {
             assert_eq!(s.prepare(&attempt()).unwrap_err().kind, SinkErrorKind::Busy);
             assert!(!s.held().load(Ordering::SeqCst));
@@ -832,7 +846,11 @@ mod tests {
         assert_eq!(rates.nearest(768_000), Some(384_000));
         assert_eq!(rates.nearest(46_050), Some(48_000));
         assert_eq!(RateSet::default().nearest(44_100), None);
-        let stepped = RateSet(vec![RateInterval { min: 8_000, max: 50_000, step: 8_000 }]);
+        let stepped = RateSet(vec![RateInterval {
+            min: 8_000,
+            max: 50_000,
+            step: 8_000,
+        }]);
         assert!(stepped.contains(16_000) && !stepped.contains(20_000));
         assert_eq!(stepped.nearest(19_000), Some(16_000));
         assert_eq!(stepped.nearest(96_000), Some(48_000));
@@ -850,7 +868,13 @@ mod tests {
             .push(R, Point::NegotiateRate, Fault::Unreported)
             .push(R, Point::NegotiateFormat, Fault::Unreported);
         let p = sink(script).prepare(&attempt()).unwrap();
-        assert_eq!(p, Prepared { rate: None, format: None });
+        assert_eq!(
+            p,
+            Prepared {
+                rate: None,
+                format: None
+            }
+        );
     }
 
     #[test]
@@ -859,14 +883,18 @@ mod tests {
         let mut s = open(Script::new());
         let mut packer = Packer::new(SampleFormat::S32Le, SourceDepth::Integer(16)).unwrap();
         let mut block = SampleBlock::S16(&[]);
-        packer.pack(&SourceBlock::S16(&[1, -1]), &mut block).unwrap();
+        packer
+            .pack(&SourceBlock::S16(&[1, -1]), &mut block)
+            .unwrap();
         assert_eq!(s.write(&block).unwrap(), Written { samples: 2 });
         assert_eq!(s.data(), [0, 0, 1, 0, 0, 0, 0xFF, 0xFF]);
     }
 
     #[test]
     fn wrong_block_is_pack_failed() {
-        let err = open(Script::new()).write(&SampleBlock::S16(&[1])).unwrap_err();
+        let err = open(Script::new())
+            .write(&SampleBlock::S16(&[1]))
+            .unwrap_err();
         assert_eq!(err.kind, SinkErrorKind::PackFailed);
     }
 
@@ -890,9 +918,11 @@ mod tests {
 
     #[test]
     fn device_gone_after_some_writes_releases_it() {
-        let script = Script::new()
-            .push(R, Point::WriteAfter, Fault::Pass)
-            .push(R, Point::WriteAfter, fail(SinkErrorKind::Gone));
+        let script = Script::new().push(R, Point::WriteAfter, Fault::Pass).push(
+            R,
+            Point::WriteAfter,
+            fail(SinkErrorKind::Gone),
+        );
         let mut s = open(script);
         assert!(s.write(&BLOCK).is_ok());
         assert_eq!(s.write(&BLOCK).unwrap_err().kind, SinkErrorKind::Gone);
@@ -952,7 +982,10 @@ mod tests {
             (OpenFailed, Reason::DeviceOpenFailed),
             (PackFailed, Reason::PackFailed),
             (ReserveDenied, Reason::DeviceReservedByOther),
-            (ReleaseTimeout { waited_ms: 3000 }, Reason::DeviceReservedByOther),
+            (
+                ReleaseTimeout { waited_ms: 3000 },
+                Reason::DeviceReservedByOther,
+            ),
             (RateRejected, Reason::RateRejected),
             (FormatRejected, Reason::FormatRejected),
         ] {

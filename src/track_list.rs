@@ -1,7 +1,7 @@
 use crate::db::TrackDatabase;
 use crate::i18n::{self, Lang};
 use crate::scan::ScanMsg;
-use crate::state::{SortState, COL_ARTIST, COL_DURATION, COL_MODIFIED, COL_TITLE};
+use crate::state::{COL_ARTIST, COL_DURATION, COL_MODIFIED, COL_TITLE, SortState};
 use crate::{AppWindow, I18n, NowPlaying, TrackEntry, TrackListState};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
@@ -55,11 +55,7 @@ impl TrackListController {
                     COL_MODIFIED => a.mtime_secs.cmp(&b.mtime_secs),
                     _ => std::cmp::Ordering::Equal,
                 };
-                if sort.ascending {
-                    ord
-                } else {
-                    ord.reverse()
-                }
+                if sort.ascending { ord } else { ord.reverse() }
             },
         ));
 
@@ -71,14 +67,8 @@ impl TrackListController {
                 if ft.is_empty() {
                     return true;
                 }
-                entry
-                    .artist
-                    .to_lowercase()
-                    .contains(ft.as_str())
-                    || entry
-                        .title
-                        .to_lowercase()
-                        .contains(ft.as_str())
+                entry.artist.to_lowercase().contains(ft.as_str())
+                    || entry.title.to_lowercase().contains(ft.as_str())
             },
         ));
 
@@ -145,9 +135,7 @@ impl TrackListController {
                 window
                     .global::<TrackListState>()
                     .set_sort_ascending(sort.ascending);
-                window
-                    .global::<TrackListState>()
-                    .set_shuffle_enabled(false);
+                window.global::<TrackListState>().set_shuffle_enabled(false);
                 drop(sort);
                 ctrl.resync(true);
             });
@@ -162,19 +150,13 @@ impl TrackListController {
                     let mut sort = ctrl.sort.borrow_mut();
                     sort.shuffle = !sort.shuffle;
                     if sort.shuffle {
-                        let current_path = ctrl
-                            .window()
-                            .global::<NowPlaying>()
-                            .get_path()
-                            .to_string();
+                        let current_path =
+                            ctrl.window().global::<NowPlaying>().get_path().to_string();
                         let paths: Vec<_> = (0..ctrl.track_model.row_count())
                             .filter_map(|i| ctrl.track_model.row_data(i))
                             .map(|e| e.path.to_string())
                             .collect();
-                        sort.generate_shuffle_keys(
-                            paths.iter().map(|s| s.as_str()),
-                            &current_path,
-                        );
+                        sort.generate_shuffle_keys(paths.iter().map(|s| s.as_str()), &current_path);
                     } else {
                         sort.shuffle_keys.clear();
                     }
@@ -328,9 +310,7 @@ impl TrackListController {
             prev.set(true);
         }
 
-        self.window()
-            .global::<TrackListState>()
-            .set_loading(true);
+        self.window().global::<TrackListState>().set_loading(true);
 
         let (tx, rx) = async_channel::unbounded();
         crate::scan::start_scan(folder, db, existing, tx);

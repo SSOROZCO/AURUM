@@ -131,9 +131,7 @@ fn check_readback(rate: u32, format: SampleFormat, got: &Prepared) -> Result<(),
         }
     }
     match got.rate {
-        Some(hz) if hz != rate => {
-            Err(rejected(SinkErrorKind::RateRejected).got(Got::Rate(hz)))
-        }
+        Some(hz) if hz != rate => Err(rejected(SinkErrorKind::RateRejected).got(Got::Rate(hz))),
         _ => Ok(()),
     }
 }
@@ -189,7 +187,11 @@ impl Closer {
 
     pub fn close(&self, key: &str, job: impl FnOnce() + Send + 'static) {
         {
-            let mut map = self.pending.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut map = self
+                .pending
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             *map.entry(key.to_string()).or_insert(0) += 1;
         }
         if let Err(unsent) = self.queue.send((key.to_string(), Box::new(job))) {
@@ -286,7 +288,11 @@ pub fn write_frames(
     }
 
     // En DSD las muestras son bytes, como en `SampleBlock::Dsd`.
-    let samples = if format.is_dsd() { done } else { done / sample_bytes(format) };
+    let samples = if format.is_dsd() {
+        done
+    } else {
+        done / sample_bytes(format)
+    };
     match fatal {
         Some(error) => Err(error),
         None => Ok(Written { samples }),
@@ -427,8 +433,14 @@ impl AlsaSink {
 
     fn write_bytes(&mut self, bytes: &[u8]) -> Result<Written, SinkError> {
         let open = self.open.as_ref().ok_or_else(|| not_open("write"))?;
-        write_frames(&open.pcm, open.format, open.channels, bytes, &mut self.xruns)
-            .map_err(|e| self.lose_if_gone(e))
+        write_frames(
+            &open.pcm,
+            open.format,
+            open.channels,
+            bytes,
+            &mut self.xruns,
+        )
+        .map_err(|e| self.lose_if_gone(e))
     }
 }
 
@@ -470,7 +482,9 @@ impl PcmSink for AlsaSink {
         }
         let can_pause = pcm.hw_params_current().is_ok_and(|h| h.can_pause());
         let card = match pcm.info() {
-            Ok(i) => u32::try_from(i.get_card()).ok().map(|c| (c, i.get_device())),
+            Ok(i) => u32::try_from(i.get_card())
+                .ok()
+                .map(|c| (c, i.get_device())),
             Err(e) => {
                 eprintln!("alsa_sink: info: {e}");
                 None
@@ -755,7 +769,10 @@ mod tests {
         let mut a = attempt("otro", SampleFormat::S32Le);
         assert_eq!(sink.prepare(&a).unwrap_err().kind, SinkErrorKind::Gone);
         a.target = Target::Server;
-        assert_eq!(sink.prepare(&a).unwrap_err().kind, SinkErrorKind::OpenFailed);
+        assert_eq!(
+            sink.prepare(&a).unwrap_err().kind,
+            SinkErrorKind::OpenFailed
+        );
         assert!(sink.open.is_none());
     }
 
@@ -774,7 +791,9 @@ mod tests {
     fn a_card_that_is_not_there_fails_to_open() {
         let name = "hw:CARD=AurumNoExiste,DEV=0";
         let mut sink = AlsaSink::new(DevicePath(name.into()));
-        let e = sink.prepare(&attempt(name, SampleFormat::S32Le)).unwrap_err();
+        let e = sink
+            .prepare(&attempt(name, SampleFormat::S32Le))
+            .unwrap_err();
         assert_eq!(e.kind, SinkErrorKind::Gone, "{e:?}");
         assert_eq!(e.call, Some("snd_pcm_open"));
     }
@@ -792,7 +811,9 @@ mod tests {
         let two_frames = [0u8; 12];
         let written = sink.write(&SampleBlock::S24Packed(&two_frames)).unwrap();
         assert_eq!(written.samples, 4);
-        let orphan = sink.write(&SampleBlock::S24Packed(&two_frames[..9])).unwrap_err();
+        let orphan = sink
+            .write(&SampleBlock::S24Packed(&two_frames[..9]))
+            .unwrap_err();
         assert_eq!(orphan.kind, SinkErrorKind::PackFailed);
         let wrong = sink.write(&SampleBlock::S32(&[0, 0])).unwrap_err();
         assert_eq!(wrong.kind, SinkErrorKind::PackFailed);

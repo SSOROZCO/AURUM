@@ -6,3 +6,5 @@
 .DS_Store
 packaging/
 screenshot.png
+*.diff
+*.deb

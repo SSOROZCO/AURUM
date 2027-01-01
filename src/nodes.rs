@@ -108,9 +108,7 @@ fn sink_id(json: &str, name: &str) -> Option<u32> {
     let root: Value = serde_json::from_str(json).ok()?;
     root.as_array()?
         .iter()
-        .find(|o| {
-            o["type"] == "PipeWire:Interface:Node" && o["info"]["props"]["node.name"] == name
-        })
+        .find(|o| o["type"] == "PipeWire:Interface:Node" && o["info"]["props"]["node.name"] == name)
         .and_then(|o| number(&o["id"]))
 }
 
@@ -160,7 +158,11 @@ const DUMP_LIMIT: Duration = Duration::from_secs(3);
 
 /// Como `Command::output`, pero si no termina en `limit` se lo mata.
 fn output_within(mut command: Command, limit: Duration) -> std::io::Result<Output> {
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
     let mut pipe = child.stdout.take();
     // La salida se lee aparte: si llena el tubo, el hijo no terminaría nunca.
     let (send, receive) = channel();
@@ -170,11 +172,18 @@ fn output_within(mut command: Command, limit: Duration) -> std::io::Result<Outpu
         let _ = send.send(read.map(|_| out));
     });
     match receive.recv_timeout(limit) {
-        Ok(stdout) => Ok(Output { status: child.wait()?, stdout: stdout?, stderr: Vec::new() }),
+        Ok(stdout) => Ok(Output {
+            status: child.wait()?,
+            stdout: stdout?,
+            stderr: Vec::new(),
+        }),
         Err(_) => {
             child.kill()?;
             child.wait()?;
-            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "no contestó a tiempo"))
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "no contestó a tiempo",
+            ))
         }
     }
 }
@@ -248,14 +257,23 @@ pub(crate) mod tests {
     #[test]
     fn two_dacs_resolve_each_to_its_own() {
         let json = dump(&[beta(), alpha()]);
-        assert_eq!(lookup(&json, 1).name(), Some("alsa_output.usb-Alpha-00.analog-stereo"));
-        assert_eq!(lookup(&json, 2).name(), Some("alsa_output.usb-Beta-00.pro-output-0"));
+        assert_eq!(
+            lookup(&json, 1).name(),
+            Some("alsa_output.usb-Alpha-00.analog-stereo")
+        );
+        assert_eq!(
+            lookup(&json, 2).name(),
+            Some("alsa_output.usb-Beta-00.pro-output-0")
+        );
     }
 
     #[test]
     fn a_missing_node_is_absent() {
         assert_eq!(lookup(&dump(&[alpha()]), 2), NodeLookup::Absent);
-        assert_eq!(resolve(&parse_dump(&dump(&[alpha()])).unwrap(), 1, 1), NodeLookup::Absent);
+        assert_eq!(
+            resolve(&parse_dump(&dump(&[alpha()])).unwrap(), 1, 1),
+            NodeLookup::Absent
+        );
     }
 
     #[test]
@@ -269,6 +287,9 @@ pub(crate) mod tests {
     #[test]
     fn a_name_alsa_cannot_take_is_unusable() {
         let odd = node("alsa_output.a,b", r#""alsa.card":1,"alsa.device":0"#);
-        assert_eq!(lookup(&dump(&[odd]), 1), NodeLookup::Unusable("alsa_output.a,b".into()));
+        assert_eq!(
+            lookup(&dump(&[odd]), 1),
+            NodeLookup::Unusable("alsa_output.a,b".into())
+        );
     }
 }

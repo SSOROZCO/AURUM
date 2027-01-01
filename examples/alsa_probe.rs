@@ -28,8 +28,8 @@ fn main() {
 mod linux {
     use super::probe;
     use alsa::Direction;
-    use alsa::pcm::{Access, Format, Frames, HwParams, PCM};
     use alsa::ValueOr;
+    use alsa::pcm::{Access, Format, Frames, HwParams, PCM};
     use std::path::PathBuf;
     use std::thread::sleep;
     use std::time::{Duration, Instant};
@@ -165,7 +165,11 @@ mod linux {
             .hw_params_current()
             .map_err(|e| step("hw_params_current", e))?;
         println!("{:<12} {:>10} {:>10}", "campo", "pedido", "obtenido");
-        row("formato", "S32_LE", got.get_format().map(|f| format!("{f:?}")));
+        row(
+            "formato",
+            "S32_LE",
+            got.get_format().map(|f| format!("{f:?}")),
+        );
         row("tasa", RATE, got.get_rate());
         row("canales", CHANNELS, got.get_channels());
         row("period_size", PERIOD, got.get_period_size());
@@ -195,9 +199,7 @@ mod linux {
 
     /// Escribe `seconds` de ceros. El ritmo lo marca el dispositivo.
     fn write_silence(pcm: &PCM, proc: Option<&Proc>, seconds: u32) -> Result<(), String> {
-        let io = pcm
-            .io_checked::<i32>()
-            .map_err(|e| format!("io: {e}"))?;
+        let io = pcm.io_checked::<i32>().map_err(|e| format!("io: {e}"))?;
         let period = pcm
             .hw_params_current()
             .and_then(|h| h.get_period_size())

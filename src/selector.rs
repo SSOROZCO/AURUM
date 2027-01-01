@@ -188,7 +188,11 @@ mod tests {
     use super::*;
 
     fn choice(card_id: &str, key: &str) -> Choice {
-        Choice { card_id: card_id.into(), device: 0, key: key.into() }
+        Choice {
+            card_id: card_id.into(),
+            device: 0,
+            key: key.into(),
+        }
     }
 
     fn one(capable: bool, opt_in: OptIn) -> Devices {
@@ -222,10 +226,16 @@ mod tests {
         devices.rows.push(hdmi);
         let shown = view(&devices, Lang::EnGb);
         // Sin nombre, la fila queda como antes.
-        assert_eq!(shown.labels, ["DAC · PCM 0", "DAC · PCM 3 · HDMI 0 · Smart M50D"]);
+        assert_eq!(
+            shown.labels,
+            ["DAC · PCM 0", "DAC · PCM 3 · HDMI 0 · Smart M50D"]
+        );
         let saved = devices.rows[1].choice.clone();
         devices.rows[1].pcm_name = None;
-        assert_eq!(find(&[&devices.rows[0].choice, &devices.rows[1].choice], &saved), Some(1));
+        assert_eq!(
+            find(&[&devices.rows[0].choice, &devices.rows[1].choice], &saved),
+            Some(1)
+        );
     }
 
     #[test]
@@ -259,7 +269,10 @@ mod tests {
 
     #[test]
     fn a_pending_confirmation_is_asked_not_toggled() {
-        let pending = OptIn { reconfirm: true, ..OptIn::default() };
+        let pending = OptIn {
+            reconfirm: true,
+            ..OptIn::default()
+        };
         let es = view(&one(true, pending), Lang::EsRp);
         assert!(es.reconfirm && !es.toggle);
         assert!(es.notes.iter().any(|n| n.contains("Confírmelo")));
@@ -267,15 +280,27 @@ mod tests {
 
     #[test]
     fn an_unverified_device_gets_no_toggle() {
-        let opt_in = OptIn { unverified: true, ..OptIn::default() };
+        let opt_in = OptIn {
+            unverified: true,
+            ..OptIn::default()
+        };
         let shown = view(&one(true, opt_in), Lang::EnGb);
         assert!(!shown.toggle && !shown.reconfirm);
-        assert!(shown.notes.iter().any(|n| n.contains("could not be verified")));
+        assert!(
+            shown
+                .notes
+                .iter()
+                .any(|n| n.contains("could not be verified"))
+        );
     }
 
     #[test]
     fn an_unverified_device_is_not_asked_to_confirm() {
-        let opt_in = OptIn { unverified: true, reconfirm: true, ..OptIn::default() };
+        let opt_in = OptIn {
+            unverified: true,
+            reconfirm: true,
+            ..OptIn::default()
+        };
         let shown = view(&one(true, opt_in), Lang::EnGb);
         assert!(!shown.reconfirm && !shown.toggle);
     }
@@ -285,7 +310,10 @@ mod tests {
         let mut devices = one(true, OptIn::default());
         devices.missing = true;
         devices.opt_in = None;
-        for (fault, text) in [(Fault::DeviceMissing, "no longer connected"), (Fault::ProfilesUnavailable, "Profiles are")] {
+        for (fault, text) in [
+            (Fault::DeviceMissing, "no longer connected"),
+            (Fault::ProfilesUnavailable, "Profiles are"),
+        ] {
             devices.fault = Some(fault);
             let shown = view(&devices, Lang::EnGb);
             assert!(shown.error.contains(text));

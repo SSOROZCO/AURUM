@@ -52,8 +52,10 @@ impl Default for PlayerState {
     }
 }
 
-const BINCODE_CONFIG: bincode::config::Configuration<bincode::config::LittleEndian, bincode::config::Varint> =
-    bincode::config::standard();
+const BINCODE_CONFIG: bincode::config::Configuration<
+    bincode::config::LittleEndian,
+    bincode::config::Varint,
+> = bincode::config::standard();
 
 pub struct TrackDatabase {
     db: Database,
@@ -64,6 +66,7 @@ pub struct TrackDatabase {
     // Año del álbum por ruta; 0 = revisado y sin año. Va aparte de `tracks`
     // para no cambiar el formato bincode de TrackMeta.
     years: fjall::Keyspace,
+    albums: fjall::Keyspace,
     state: fjall::Keyspace,
 }
 
@@ -76,7 +79,17 @@ impl TrackDatabase {
         let thumbs = db.keyspace("thumbs", KeyspaceCreateOptions::default)?;
         let years = db.keyspace("years", KeyspaceCreateOptions::default)?;
         let state = db.keyspace("state", KeyspaceCreateOptions::default)?;
-        Ok(Self { db, tracks, peaks, covers, thumbs, years, state })
+        let albums = db.keyspace("albums", KeyspaceCreateOptions::default)?;
+        Ok(Self {
+            db,
+            tracks,
+            peaks,
+            covers,
+            thumbs,
+            years,
+            albums,
+            state,
+        })
     }
 
     /// Flush all pending writes to disk.
@@ -88,7 +101,15 @@ impl TrackDatabase {
     /// Flush memtables to segments and compact, so the write-ahead journals do
     /// not linger on disk between runs. Called on a clean exit.
     pub fn flush_and_compact(&self) -> Result<()> {
-        for ks in [&self.tracks, &self.peaks, &self.covers, &self.thumbs, &self.years, &self.state] {
+        for ks in [
+            &self.tracks,
+            &self.peaks,
+            &self.covers,
+            &self.thumbs,
+            &self.years,
+            &self.albums,
+            &self.state,
+        ] {
             ks.rotate_memtable_and_wait()?;
             ks.major_compact()?;
         }
@@ -122,7 +143,8 @@ impl TrackDatabase {
     pub fn get_track_meta<P: AsRef<Path>>(&self, path: P) -> Result<Option<TrackMeta>> {
         let key = path.as_ref().to_string_lossy().to_string();
         if let Some(value) = self.tracks.get(key.as_bytes())? {
-            let (meta, _) = bincode::serde::decode_from_slice::<TrackMeta, _>(&value, BINCODE_CONFIG)?;
+            let (meta, _) =
+                bincode::serde::decode_from_slice::<TrackMeta, _>(&value, BINCODE_CONFIG)?;
             return Ok(Some(meta));
         }
         Ok(None)
@@ -131,7 +153,8 @@ impl TrackDatabase {
     pub fn get_track_peaks<P: AsRef<Path>>(&self, path: P) -> Result<Option<TrackPeaks>> {
         let key = path.as_ref().to_string_lossy().to_string();
         if let Some(value) = self.peaks.get(key.as_bytes())? {
-            let (peaks, _) = bincode::serde::decode_from_slice::<TrackPeaks, _>(&value, BINCODE_CONFIG)?;
+            let (peaks, _) =
+                bincode::serde::decode_from_slice::<TrackPeaks, _>(&value, BINCODE_CONFIG)?;
             return Ok(Some(peaks));
         }
         Ok(None)
@@ -148,7 +171,8 @@ impl TrackDatabase {
     /// Guarda el resultado de buscar el año; 0 si el archivo no lo tiene.
     pub fn put_year<P: AsRef<Path>>(&self, path: P, year: u16) -> Result<()> {
         let key = path.as_ref().to_string_lossy().to_string();
-        self.years.insert(key.as_bytes(), year.to_le_bytes().to_vec())?;
+        self.years
+            .insert(key.as_bytes(), year.to_le_bytes().to_vec())?;
         Ok(())
     }
 
@@ -157,6 +181,19 @@ impl TrackDatabase {
         let key = path.as_ref().to_string_lossy().to_string();
         let value = self.years.get(key.as_bytes())?;
         Ok(value.and_then(|v| v.get(..2).map(|b| u16::from_le_bytes([b[0], b[1]]))))
+    }
+
+    pub fn put_album<P: AsRef<Path>>(&self, path: P, album: &str) -> Result<()> {
+        let key = path.as_ref().to_string_lossy().to_string();
+        self.albums
+            .insert(key.as_bytes(), album.as_bytes().to_vec())?;
+        Ok(())
+    }
+
+    pub fn get_album<P: AsRef<Path>>(&self, path: P) -> Result<Option<String>> {
+        let key = path.as_ref().to_string_lossy().to_string();
+        let value = self.albums.get(key.as_bytes())?;
+        Ok(value.map(|v| String::from_utf8_lossy(&v).into_owned()))
     }
 
     /// Miniatura JPEG de un álbum; la clave es la ruta de la carpeta.
@@ -176,8 +213,11 @@ impl TrackDatabase {
 
     /// Raíces de la Biblioteca, en una clave propia del keyspace de estado.
     pub fn get_library_roots(&self) -> Result<Vec<PathBuf>> {
-        let Some(value) = self.state.get(b"library_roots")? else { return Ok(Vec::new()) };
-        let (roots, _) = bincode::serde::decode_from_slice::<Vec<PathBuf>, _>(&value, BINCODE_CONFIG)?;
+        let Some(value) = self.state.get(b"library_roots")? else {
+            return Ok(Vec::new());
+        };
+        let (roots, _) =
+            bincode::serde::decode_from_slice::<Vec<PathBuf>, _>(&value, BINCODE_CONFIG)?;
         Ok(roots)
     }
 
@@ -195,6 +235,7 @@ impl TrackDatabase {
             self.peaks.remove(key.as_bytes())?;
             self.covers.remove(key.as_bytes())?;
             self.years.remove(key.as_bytes())?;
+            self.albums.remove(key.as_bytes())?;
         }
         Ok(())
     }
@@ -203,7 +244,14 @@ impl TrackDatabase {
     /// del keyspace de estado quedan; los archivos de música no se tocan.
     pub fn clear_library(&self) -> Result<()> {
         // Primero los temas: si algo falla, las raíces siguen y se reintenta.
-        for ks in [&self.tracks, &self.peaks, &self.covers, &self.thumbs, &self.years] {
+        for ks in [
+            &self.tracks,
+            &self.peaks,
+            &self.covers,
+            &self.thumbs,
+            &self.years,
+            &self.albums,
+        ] {
             ks.clear()?;
         }
         self.state.remove(b"library_roots")?;
@@ -220,7 +268,9 @@ impl TrackDatabase {
     /// Dispositivo donde estaba cada raíz. Va en una clave aparte para no
     /// cambiar el formato de `library_roots`: una raíz sin par es None.
     pub fn get_root_devs(&self) -> Result<Vec<(PathBuf, u64)>> {
-        let Some(value) = self.state.get(b"library_root_devs")? else { return Ok(Vec::new()) };
+        let Some(value) = self.state.get(b"library_root_devs")? else {
+            return Ok(Vec::new());
+        };
         let (devs, _) =
             bincode::serde::decode_from_slice::<Vec<(PathBuf, u64)>, _>(&value, BINCODE_CONFIG)?;
         Ok(devs)
@@ -252,7 +302,8 @@ impl TrackDatabase {
 
     pub fn get_player_state(&self) -> Result<Option<PlayerState>> {
         if let Some(value) = self.state.get(b"player")? {
-            let (state, _) = bincode::serde::decode_from_slice::<PlayerState, _>(&value, BINCODE_CONFIG)?;
+            let (state, _) =
+                bincode::serde::decode_from_slice::<PlayerState, _>(&value, BINCODE_CONFIG)?;
             Ok(Some(state))
         } else {
             Ok(None)
@@ -299,8 +350,13 @@ impl TrackDatabase {
 
     /// 0 = off, 1 = 【entity-Dream¦canonical_name=Dream】, 2 = Clear. Old bool value 1 reads as 【entity-Dream¦canonical_name=Dream】.
     pub fn get_glass_level(&self) -> u8 {
-        self.state.get(b"glass").ok().flatten()
-            .and_then(|v| v.first().copied()).unwrap_or(0).min(2)
+        self.state
+            .get(b"glass")
+            .ok()
+            .flatten()
+            .and_then(|v| v.first().copied())
+            .unwrap_or(0)
+            .min(2)
     }
 
     pub fn put_glass_level(&self, level: u8) -> Result<()> {
@@ -309,8 +365,13 @@ impl TrackDatabase {
     }
 
     pub fn get_dim_level(&self) -> u8 {
-        self.state.get(b"dim").ok().flatten()
-            .and_then(|v| v.first().copied()).unwrap_or(1).min(2)
+        self.state
+            .get(b"dim")
+            .ok()
+            .flatten()
+            .and_then(|v| v.first().copied())
+            .unwrap_or(1)
+            .min(2)
     }
 
     pub fn put_dim_level(&self, level: u8) -> Result<()> {
@@ -320,8 +381,12 @@ impl TrackDatabase {
 
     /// Idioma de la interfaz. Sin clave: 0, English (London).
     pub fn get_language(&self) -> u8 {
-        self.state.get(b"language").ok().flatten()
-            .and_then(|v| v.first().copied()).unwrap_or(0)
+        self.state
+            .get(b"language")
+            .ok()
+            .flatten()
+            .and_then(|v| v.first().copied())
+            .unwrap_or(0)
     }
 
     pub fn put_language(&self, lang: u8) -> Result<()> {
@@ -330,8 +395,13 @@ impl TrackDatabase {
     }
 
     pub fn get_pure_dark(&self) -> bool {
-        self.state.get(b"pure").ok().flatten()
-            .and_then(|v| v.first().copied()).unwrap_or(0) == 1
+        self.state
+            .get(b"pure")
+            .ok()
+            .flatten()
+            .and_then(|v| v.first().copied())
+            .unwrap_or(0)
+            == 1
     }
 
     pub fn put_pure_dark(&self, on: bool) -> Result<()> {
@@ -346,16 +416,28 @@ impl TrackDatabase {
     }
 
     pub fn put_output_device(&self, choice: &str) -> Result<()> {
-        self.state.insert(b"output_device", choice.as_bytes().to_vec())?;
+        self.state
+            .insert(b"output_device", choice.as_bytes().to_vec())?;
         Ok(())
     }
 
     /// Frecuencia de salida elegida en ajustes (Hz). Solo valores de la lista.
     pub fn get_output_rate(&self) -> u32 {
-        let rate = self.state.get(b"rate").ok().flatten()
-            .and_then(|v| v.get(..4).map(|b| u32::from_le_bytes(b.try_into().unwrap())))
+        let rate = self
+            .state
+            .get(b"rate")
+            .ok()
+            .flatten()
+            .and_then(|v| {
+                v.get(..4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            })
             .unwrap_or(48000);
-        if [48000, 88200, 96000, 176400, 192000, 352800, 384000].contains(&rate) { rate } else { 48000 }
+        if [48000, 88200, 96000, 176400, 192000, 352800, 384000].contains(&rate) {
+            rate
+        } else {
+            48000
+        }
     }
 
     pub fn put_output_rate(&self, rate: u32) -> Result<()> {

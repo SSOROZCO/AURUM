@@ -11,9 +11,15 @@ fn fft(re: &mut [f64], im: &mut [f64]) {
     let mut j = 0usize;
     for i in 1..n {
         let mut bit = n >> 1;
-        while j & bit != 0 { j ^= bit; bit >>= 1; }
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
         j ^= bit;
-        if i < j { re.swap(i, j); im.swap(i, j); }
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
     }
     let mut len = 2;
     while len <= n {
@@ -25,8 +31,10 @@ fn fft(re: &mut [f64], im: &mut [f64]) {
                 let (ur, ui) = (re[i + k], im[i + k]);
                 let (xr, xi) = (re[i + k + len / 2], im[i + k + len / 2]);
                 let (vr, vi) = (xr * cr - xi * ci, xr * ci + xi * cr);
-                re[i + k] = ur + vr; im[i + k] = ui + vi;
-                re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi;
+                re[i + k] = ur + vr;
+                im[i + k] = ui + vi;
+                re[i + k + len / 2] = ur - vr;
+                im[i + k + len / 2] = ui - vi;
                 let ncr = cr * wr - ci * wi;
                 ci = cr * wi + ci * wr;
                 cr = ncr;
@@ -47,16 +55,23 @@ fn run(sr: usize, tones: &[(f64, f64)]) -> Vec<f64> {
         let mut byte = 0u8;
         for b in 0..8 {
             let time = t as f64 / sr as f64;
-            let x: f64 = tones.iter().map(|&(f, a)| a * (2.0 * PI * f * time).sin()).sum();
+            let x: f64 = tones
+                .iter()
+                .map(|&(f, a)| a * (2.0 * PI * f * time).sin())
+                .sum();
             i1 += x - y;
             i2 += i1 - y;
             y = if i2 >= 0.0 { 1.0 } else { -1.0 };
-            if y > 0.0 { byte |= 1u8 << b; }
+            if y > 0.0 {
+                byte |= 1u8 << b;
+            }
             t += 1;
         }
         if let Some(v) = c.push_byte(byte) {
             out.push(v as f64);
-            if out.len() >= total { break; }
+            if out.len() >= total {
+                break;
+            }
         }
     }
     out.split_off(SETTLE)
@@ -75,9 +90,15 @@ fn spectrum(x: &[f64]) -> Vec<f64> {
     (0..n / 2).map(|k| re[k] * re[k] + im[k] * im[k]).collect()
 }
 
-fn bin_of(f: f64) -> usize { (f * N as f64 / 48000.0).round() as usize }
-fn freq_of(k: usize) -> f64 { k as f64 * 48000.0 / N as f64 }
-fn db(x: f64) -> f64 { 20.0 * x.max(1e-30).log10() }
+fn bin_of(f: f64) -> usize {
+    (f * N as f64 / 48000.0).round() as usize
+}
+fn freq_of(k: usize) -> f64 {
+    k as f64 * 48000.0 / N as f64
+}
+fn db(x: f64) -> f64 {
+    20.0 * x.max(1e-30).log10()
+}
 
 fn amp_at(p: &[f64], k: usize) -> f64 {
     let s: f64 = (k - 3..=k + 3).map(|j| p[j]).sum();
@@ -85,33 +106,54 @@ fn amp_at(p: &[f64], k: usize) -> f64 {
 }
 
 fn main() {
-    let dsd: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(128);
+    let dsd: usize = std::env::args()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(128);
     let sr = 44100 * dsd;
-    println!("CRIBA quality: DSD{} ({} Hz) -> 48 kHz, FFT {} puntos\n", dsd, sr, N);
+    println!(
+        "CRIBA quality: DSD{} ({} Hz) -> 48 kHz, FFT {} puntos\n",
+        dsd, sr, N
+    );
 
     println!("== Banda pasante (tono -6 dBFS) ==");
     let mut g1 = 1.0f64;
-    for (i, &f) in [1000.0f64, 10000.0, 15000.0, 19000.0, 22000.0].iter().enumerate() {
+    for (i, &f) in [1000.0f64, 10000.0, 15000.0, 19000.0, 22000.0]
+        .iter()
+        .enumerate()
+    {
         let k = bin_of(f);
         let fc = freq_of(k);
         let y = run(sr, &[(fc, 0.5)]);
         let p = spectrum(&y);
         let a = amp_at(&p, k);
-        if i == 0 { g1 = a / 0.5; }
+        if i == 0 {
+            g1 = a / 0.5;
+        }
         let sig: f64 = (k - 3..=k + 3).map(|j| p[j]).sum();
         let (lo, hi) = (bin_of(20.0), bin_of(20000.0));
         let mut noise = 0.0f64;
         let mut spur = 0.0f64;
         for j in lo..=hi {
-            if j + 3 >= k && j <= k + 3 { continue; }
+            if j + 3 >= k && j <= k + 3 {
+                continue;
+            }
             noise += p[j];
-            if p[j] > spur { spur = p[j]; }
+            if p[j] > spur {
+                spur = p[j];
+            }
         }
         let sinad = 10.0 * (sig / noise.max(1e-30)).log10();
         let spur_dbc = 10.0 * (spur.max(1e-30) / p[k]).log10();
         let ok = if sinad > 90.0 { "OK" } else { "REVISAR" };
-        println!("{:>7.0} Hz  ganancia {:+6.2} dB  SINAD {:6.1} dB  espuria mayor {:6.1} dBc  [{}]",
-                 fc, db(a / 0.5 / g1), sinad, spur_dbc, ok);
+        println!(
+            "{:>7.0} Hz  ganancia {:+6.2} dB  SINAD {:6.1} dB  espuria mayor {:6.1} dBc  [{}]",
+            fc,
+            db(a / 0.5 / g1),
+            sinad,
+            spur_dbc,
+            ok
+        );
     }
 
     println!("\n== Rechazo de aliasing (tono ultrasonico amp 0.3 -> aparece en ~5 kHz?) ==");
@@ -129,6 +171,9 @@ fn main() {
         let p = spectrum(&y);
         let rej = db(amp_at(&p, k) / (0.3 * g1));
         let ok = if rej < -90.0 { "OK" } else { "ALIASING" };
-        println!("{:>11} ({:>8.0} Hz)  alias en 5 kHz: {:7.1} dB  [{}]", name, fsrc, rej, ok);
+        println!(
+            "{:>11} ({:>8.0} Hz)  alias en 5 kHz: {:7.1} dB  [{}]",
+            name, fsrc, rej, ok
+        );
     }
 }

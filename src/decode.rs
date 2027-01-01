@@ -24,11 +24,11 @@ use std::time::Duration;
 
 use symphonia::core::audio::{AudioBufferRef, Signal};
 use symphonia::core::codecs::{
-    CODEC_TYPE_AAC, CODEC_TYPE_ADPCM_IMA_WAV, CODEC_TYPE_ADPCM_MS, CODEC_TYPE_PCM_ALAW,
-    CODEC_TYPE_PCM_F64LE, CODEC_TYPE_PCM_MULAW, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CODEC_TYPE_NULL,
-    CODEC_TYPE_PCM_F32LE, CODEC_TYPE_PCM_S16BE, CODEC_TYPE_PCM_S16LE, CODEC_TYPE_PCM_S24BE,
-    CODEC_TYPE_PCM_S24LE, CODEC_TYPE_PCM_S32BE, CODEC_TYPE_PCM_S32LE, CODEC_TYPE_PCM_U8,
-    CODEC_TYPE_VORBIS, CodecParameters, Decoder, DecoderOptions,
+    CODEC_TYPE_AAC, CODEC_TYPE_ADPCM_IMA_WAV, CODEC_TYPE_ADPCM_MS, CODEC_TYPE_ALAC,
+    CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CODEC_TYPE_NULL, CODEC_TYPE_PCM_ALAW, CODEC_TYPE_PCM_F32LE,
+    CODEC_TYPE_PCM_F64LE, CODEC_TYPE_PCM_MULAW, CODEC_TYPE_PCM_S16BE, CODEC_TYPE_PCM_S16LE,
+    CODEC_TYPE_PCM_S24BE, CODEC_TYPE_PCM_S24LE, CODEC_TYPE_PCM_S32BE, CODEC_TYPE_PCM_S32LE,
+    CODEC_TYPE_PCM_U8, CODEC_TYPE_VORBIS, CodecParameters, Decoder, DecoderOptions,
 };
 use symphonia::core::errors::Error as Symphonia;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
@@ -57,10 +57,16 @@ pub enum DecodeError {
     Unsupported(String),
     Corrupt(String),
     /// El audio termina antes de lo que declara el archivo.
-    Truncated { expected: u64, got: u64 },
+    Truncated {
+        expected: u64,
+        got: u64,
+    },
     /// La tasa o los canales cambian a mitad del archivo.
     FormatChanged,
-    SeekOutOfRange { frame: u64, total: u64 },
+    SeekOutOfRange {
+        frame: u64,
+        total: u64,
+    },
     Seek(String),
 }
 
@@ -69,18 +75,28 @@ impl DecodeError {
         let es = lang == Lang::Es;
         let pick = |a: &str, b: &str| if es { a.to_string() } else { b.to_string() };
         match self {
-            Self::Open(e) => format!("{}: {e}", pick("no se pudo abrir el archivo", "the file could not be opened")),
+            Self::Open(e) => format!(
+                "{}: {e}",
+                pick(
+                    "no se pudo abrir el archivo",
+                    "the file could not be opened"
+                )
+            ),
             Self::Dsd => pick(
                 "el archivo es DSD; este decodificador es solo PCM",
                 "this is a DSD file; this decoder handles PCM only",
             ),
-            Self::Unsupported(e) => format!("{}: {e}", pick("formato no admitido", "unsupported format")),
+            Self::Unsupported(e) => {
+                format!("{}: {e}", pick("formato no admitido", "unsupported format"))
+            }
             Self::Corrupt(e) => format!("{}: {e}", pick("archivo dañado", "damaged file")),
             Self::Truncated { expected, got } => {
                 if es {
                     format!("el archivo está cortado: declara {expected} cuadros y llega a {got}")
                 } else {
-                    format!("the file is truncated: it declares {expected} frames and ends at {got}")
+                    format!(
+                        "the file is truncated: it declares {expected} frames and ends at {got}"
+                    )
                 }
             }
             Self::FormatChanged => pick(
@@ -272,9 +288,10 @@ fn describe_codec(p: &CodecParameters) -> Result<(SourceDepth, Layout, bool), De
 }
 
 fn is_dsd(path: &Path, head: &[u8]) -> bool {
-    let by_name = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-        e.eq_ignore_ascii_case("dsf") || e.eq_ignore_ascii_case("dff")
-    });
+    let by_name = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("dsf") || e.eq_ignore_ascii_case("dff"));
     by_name || head.starts_with(b"DSD ") || head.starts_with(b"FRM8")
 }
 
@@ -300,7 +317,9 @@ pub struct TrackDecoder {
 
 impl std::fmt::Debug for TrackDecoder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TrackDecoder").field("info", &self.info).finish()
+        f.debug_struct("TrackDecoder")
+            .field("info", &self.info)
+            .finish()
     }
 }
 
@@ -310,7 +329,11 @@ impl TrackDecoder {
     pub fn open(path: &Path) -> Result<Self, DecodeError> {
         let io = |e: std::io::Error| DecodeError::Open(e.to_string());
         let mut head = Vec::new();
-        File::open(path).map_err(io)?.take(4).read_to_end(&mut head).map_err(io)?;
+        File::open(path)
+            .map_err(io)?
+            .take(4)
+            .read_to_end(&mut head)
+            .map_err(io)?;
         if is_dsd(path, &head) {
             return Err(DecodeError::Dsd);
         }
@@ -321,7 +344,12 @@ impl TrackDecoder {
             hint.with_extension(ext);
         }
         let format = symphonia::default::get_probe()
-            .format(&hint, source, &FormatOptions::default(), &MetadataOptions::default())
+            .format(
+                &hint,
+                source,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
             .map_err(|e| DecodeError::Unsupported(e.to_string()))?
             .format;
         let track = format
@@ -359,7 +387,9 @@ impl TrackDecoder {
             broken: None,
         };
         if this.decode_next()?.is_none() {
-            return Err(DecodeError::Corrupt("no hay audio que se pueda decodificar".into()));
+            return Err(DecodeError::Corrupt(
+                "no hay audio que se pueda decodificar".into(),
+            ));
         }
         // Marcas de tiempo a cuadros. Sin base declarada ya son cuadros.
         if let Some(tb) = params.time_base {
@@ -472,7 +502,11 @@ impl TrackDecoder {
             }
             self.buffers.fill(&decoded, self.layout)?;
             // En el primer paquete la base de tiempo todavía no está puesta.
-            let start = if first { 0 } else { self.frames_at(packet.ts()) };
+            let start = if first {
+                0
+            } else {
+                self.frames_at(packet.ts())
+            };
             if !first && start > self.position {
                 self.lost_frames += start - self.position;
                 self.position = start;
@@ -536,7 +570,10 @@ impl TrackDecoder {
                     self.broken = None;
                     self.finished = true;
                     self.position = frame;
-                    return Ok(Seeked { frame, discarded: 0 });
+                    return Ok(Seeked {
+                        frame,
+                        discarded: 0,
+                    });
                 }
                 let error = DecodeError::Seek(e.to_string());
                 self.broken = Some(error.clone());
@@ -556,7 +593,10 @@ impl TrackDecoder {
                 if discarded == 0 {
                     self.position = landed;
                 }
-                return Ok(Seeked { frame: self.position, discarded });
+                return Ok(Seeked {
+                    frame: self.position,
+                    discarded,
+                });
             };
             // Un salto no es audio perdido.
             self.lost_frames = lost;
@@ -569,7 +609,10 @@ impl TrackDecoder {
             let skip = frame.saturating_sub(start);
             discarded += skip;
             self.pending = Some(skip as usize);
-            return Ok(Seeked { frame: start + skip, discarded });
+            return Ok(Seeked {
+                frame: start + skip,
+                discarded,
+            });
         }
     }
 }
@@ -583,8 +626,8 @@ mod tests {
 
     impl Temp {
         fn new(name: &str, bytes: &[u8]) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("aurum-decode-{}-{name}", std::process::id()));
+            let path =
+                std::env::temp_dir().join(format!("aurum-decode-{}-{name}", std::process::id()));
             std::fs::write(&path, bytes).unwrap();
             Self(path)
         }
@@ -631,7 +674,10 @@ mod tests {
 
     fn pcm_bytes(samples: &[i32], bits: u16) -> Vec<u8> {
         let width = usize::from(bits / 8);
-        samples.iter().flat_map(|v| v.to_le_bytes()[..width].to_vec()).collect()
+        samples
+            .iter()
+            .flat_map(|v| v.to_le_bytes()[..width].to_vec())
+            .collect()
     }
 
     fn crc(data: &[u8], poly: u32, width: u32) -> u32 {
@@ -639,7 +685,11 @@ mod tests {
         data.iter().fold(0, |mut c, &b| {
             c ^= u32::from(b) << (width - 8);
             for _ in 0..8 {
-                c = if c & top != 0 { (c << 1) ^ poly } else { c << 1 };
+                c = if c & top != 0 {
+                    (c << 1) ^ poly
+                } else {
+                    c << 1
+                };
             }
             c & ((1u32 << width) - 1)
         })
@@ -655,10 +705,8 @@ mod tests {
         out.extend((BLOCK as u16).to_be_bytes());
         out.extend((BLOCK as u16).to_be_bytes());
         out.extend([0; 6]);
-        let packed: u64 = (u64::from(RATE) << 44)
-            | (1 << 41)
-            | (u64::from(bits - 1) << 36)
-            | frames as u64;
+        let packed: u64 =
+            (u64::from(RATE) << 44) | (1 << 41) | (u64::from(bits - 1) << 36) | frames as u64;
         out.extend(packed.to_be_bytes());
         out.extend([0; 16]);
         for (number, block) in samples.chunks(BLOCK * 2).enumerate() {
@@ -725,7 +773,10 @@ mod tests {
         round_trip("24.wav", wav(1, 24, &pcm_bytes(&s, 24)), 24, &s);
         let file = Temp::new("24t.wav", &wav(1, 24, &pcm_bytes(&s, 24)));
         let mut d = TrackDecoder::open(&file.0).unwrap();
-        assert!(matches!(d.next_block().unwrap(), Some(SourceBlock::S24In32(_))));
+        assert!(matches!(
+            d.next_block().unwrap(),
+            Some(SourceBlock::S24In32(_))
+        ));
     }
 
     #[test]
@@ -770,8 +821,14 @@ mod tests {
             bytes.splice(36..36, [0, 0]);
             let file = Temp::new(&format!("{tag}.wav"), &bytes);
             let error = TrackDecoder::open(&file.0).unwrap_err();
-            assert_eq!(error.describe(Lang::Es), format!("formato no admitido: {name}"));
-            assert_eq!(error.describe(Lang::En), format!("unsupported format: {name}"));
+            assert_eq!(
+                error.describe(Lang::Es),
+                format!("formato no admitido: {name}")
+            );
+            assert_eq!(
+                error.describe(Lang::En),
+                format!("unsupported format: {name}")
+            );
         }
         // IMA ADPCM necesita la extensión de `fmt ` con muestras por bloque.
         let mut adpcm = b"RIFF".to_vec();
@@ -826,7 +883,11 @@ mod tests {
             assert_eq!(seeked.frame, target, "{name}");
             discarded_any |= seeked.discarded > 0;
             assert!(seeked.discarded <= target);
-            assert_eq!(read_all(&mut d), &s[target as usize * 2..], "{name} {target}");
+            assert_eq!(
+                read_all(&mut d),
+                &s[target as usize * 2..],
+                "{name} {target}"
+            );
         }
         assert!(discarded_any, "{name}");
         d.seek_time(Duration::from_millis(100)).unwrap();
@@ -854,7 +915,13 @@ mod tests {
         d.seek(1_000).unwrap();
         assert!(d.next_block().unwrap().is_none());
         let past = d.seek(1_001).unwrap_err();
-        assert_eq!(past, DecodeError::SeekOutOfRange { frame: 1_001, total: 1_000 });
+        assert_eq!(
+            past,
+            DecodeError::SeekOutOfRange {
+                frame: 1_001,
+                total: 1_000
+            }
+        );
         // Un destino rechazado no estropea el decodificador.
         d.seek(999).unwrap();
         assert_eq!(read_all(&mut d), &s[1_998..]);
@@ -922,7 +989,13 @@ mod tests {
                 Err(e) => break e,
             }
         };
-        assert_eq!(error, DecodeError::Truncated { expected: 5_000, got: got as u64 });
+        assert_eq!(
+            error,
+            DecodeError::Truncated {
+                expected: 5_000,
+                got: got as u64
+            }
+        );
     }
 
     #[test]

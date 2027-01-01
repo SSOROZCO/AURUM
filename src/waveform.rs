@@ -227,7 +227,13 @@ pub fn render_cover_art(peaks: &[f32], peaks_max: &[f32], scale: f32) -> Image {
 /// The image is rendered at the exact physical width it's displayed at, so it
 /// is never stretched, and the bars are spread evenly across it: every bar has
 /// the same width and gaps differ by at most one pixel.
-pub fn render_waveform(peaks_rms: &[f32], peaks_max: &[f32], display_width: f32, height: u32, scale: f32) -> Image {
+pub fn render_waveform(
+    peaks_rms: &[f32],
+    peaks_max: &[f32],
+    display_width: f32,
+    height: u32,
+    scale: f32,
+) -> Image {
     let num_bins = (display_width / BAR_STEP as f32) as usize;
     if num_bins == 0 {
         return Image::default();

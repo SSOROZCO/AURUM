@@ -1,14 +1,17 @@
-use crate::panel::{self, Panel};
 use crate::db::{PlayerState, TrackDatabase};
 use crate::i18n::{self, Lang};
 use crate::library::LibraryController;
 use crate::mpris::{MprisControls, MprisTrackInfo};
+use crate::panel::{self, Panel};
 use crate::player::{Bylgja, Held};
 use crate::selector::{self, Devices, Fault};
-use crate::state::{RepeatMode, WaveformResult, POLL_INTERVAL_MS, SAVE_INTERVAL_TICKS};
+use crate::state::{POLL_INTERVAL_MS, RepeatMode, SAVE_INTERVAL_TICKS, WaveformResult};
 use crate::track_list::TrackListController;
 use crate::utils::{format_duration_secs, meta_to_track_entry, tech_labels};
-use crate::{waveform, AppWindow, DeviceState, I18n, LibraryState, NowPlaying, PlayState, TrackListState, TrackEntry};
+use crate::{
+    AppWindow, DeviceState, I18n, LibraryState, NowPlaying, PlayState, TrackEntry, TrackListState,
+    waveform,
+};
 use anyhow::Result;
 use slint::{ComponentHandle, SharedString};
 use souvlaki::{MediaPlayback, MediaPosition};
@@ -221,17 +224,23 @@ impl App {
         };
         np.set_sample_rate_text(SharedString::from(rate));
         np.set_channels_text(SharedString::from(channels));
-        np.set_year_text(self.year_text(path_str));
+        np.set_album_text(self.album_text(path_str));
     }
 
-    /// Año para el badge; vacío si no hay.
-    fn year_text(&self, path: &str) -> SharedString {
-        match self.db.get_year(path) {
-            Ok(Some(year)) if year > 0 => year.to_string().into(),
-            _ => SharedString::default(),
+    fn album_text(&self, path: &str) -> SharedString {
+        let album = self.db.get_album(path).ok().flatten().unwrap_or_default();
+        let album = crate::utils::clean_album(&album).to_string();
+        let year = match self.db.get_year(path) {
+            Ok(Some(y)) if y > 0 => y.to_string(),
+            _ => String::new(),
+        };
+        match (album.is_empty(), year.is_empty()) {
+            (false, false) => format!("{} \u{00b7} {}", album, year).into(),
+            (false, true) => album.into(),
+            (true, false) => year.into(),
+            (true, true) => SharedString::default(),
         }
     }
-
     /// Compute (or load) this track's waveform on a worker thread, then render
     /// it on the UI thread when ready. Uses `spawn_local` so the continuation
     /// can touch `Rc<App>` state directly instead of routing through a poll.
@@ -391,7 +400,8 @@ impl App {
 
         // Restore sort before the rebuild: the reset below sorts the model, and
         // changing the sort state afterwards doesn't re-sort it.
-        self.track_list.restore_sort(saved_state.sort_column, saved_state.sort_ascending);
+        self.track_list
+            .restore_sort(saved_state.sort_column, saved_state.sort_ascending);
 
         // Force a full model rebuild after the bulk load so column widths
         // are calculated correctly from the start.
@@ -406,7 +416,8 @@ impl App {
             self.load_track(entry);
             self.load_waveform(entry.path.to_string());
             if saved_state.seek_secs > 0.0 {
-                self.sink.seek(Duration::from_secs_f64(saved_state.seek_secs));
+                self.sink
+                    .seek(Duration::from_secs_f64(saved_state.seek_secs));
             }
             self.sink.pause();
             let idx = self.track_list.find_index_by_path(entry.path.as_str());
@@ -441,7 +452,7 @@ impl App {
         np.set_format_text(SharedString::default());
         np.set_sample_rate_text(SharedString::default());
         np.set_channels_text(SharedString::default());
-        np.set_year_text(SharedString::default());
+        np.set_album_text(SharedString::default());
         np.set_waveform_image(slint::Image::default());
         np.set_cover_art(slint::Image::default());
         np.set_progress(0.0);
@@ -451,7 +462,8 @@ impl App {
     /// Start a background scan of the given folder for new/changed tracks.
     fn scan_folder(self: &Rc<Self>, folder: PathBuf) {
         let existing = self.track_list.existing_paths();
-        self.track_list.start_scan(folder, self.db.clone(), existing);
+        self.track_list
+            .start_scan(folder, self.db.clone(), existing);
         self.scan_pending.set(true);
     }
 
@@ -502,7 +514,11 @@ impl App {
             if idx >= 0 {
                 self.track_list.get_track_at(idx as usize)
             } else {
-                self.db.get_track_meta(&path).ok().flatten().map(|m| meta_to_track_entry(&m))
+                self.db
+                    .get_track_meta(&path)
+                    .ok()
+                    .flatten()
+                    .map(|m| meta_to_track_entry(&m))
             }
         } else if idx >= 0 && idx < count - 1 {
             self.track_list.get_track_at((idx + 1) as usize)
@@ -542,12 +558,40 @@ impl App {
         }
     }
 
+    fn sync_chain(&self, panel: &Panel, lang: Lang) {
+        let device = match panel {
+            Panel::Report(r) => r.device.clone().unwrap_or_default(),
+            _ => String::new(),
+        };
+        let text = if device.is_empty() {
+            String::new()
+        } else if self.sink.holds_exclusive() {
+            format!(
+                "{} \u{00b7} {}",
+                device,
+                if lang == Lang::EsRp {
+                    "Exclusivo"
+                } else {
+                    "Exclusive"
+                }
+            )
+        } else {
+            device
+        };
+        let window = self.window();
+        let np = window.global::<NowPlaying>();
+        if np.get_chain_text().as_str() != text {
+            np.set_chain_text(text.into());
+        }
+    }
+
     /// Lleva el veredicto a la pantalla, en el idioma vigente.
     fn poll_verdict(&self) {
         let window = self.window();
         let lang = Lang::from_u8(window.global::<I18n>().get_lang() as u8);
         let panel = self.sink.panel();
         self.sync_dsd_rate(&panel);
+        self.sync_chain(&panel, lang);
         let now = (
             panel::view(&panel, lang),
             self.sink.held(),
@@ -595,13 +639,8 @@ impl App {
                 return;
             }
             let peaks_max = self.current_peaks_max.borrow();
-            let img = waveform::render_waveform(
-                &peaks,
-                &peaks_max,
-                w,
-                waveform::WAVEFORM_HEIGHT,
-                scale,
-            );
+            let img =
+                waveform::render_waveform(&peaks, &peaks_max, w, waveform::WAVEFORM_HEIGHT, scale);
             drop(peaks);
             drop(peaks_max);
             window.global::<NowPlaying>().set_waveform_image(img);
@@ -622,9 +661,14 @@ impl App {
             let engine = &app.sink;
             let shown = app.shown_devices.borrow();
             let index = index as usize;
-            let Some(row) = shown.1.rows.get(index) else { return };
+            let Some(row) = shown.1.rows.get(index) else {
+                return;
+            };
             let choice = row.choice.clone();
-            let saved = app.db.put_output_device(&choice.encode()).and_then(|()| app.db.persist());
+            let saved = app
+                .db
+                .put_output_device(&choice.encode())
+                .and_then(|()| app.db.persist());
             *app.choice_error.borrow_mut() = saved.err().map(|e| {
                 eprintln!("AURUM: no se pudo guardar el dispositivo: {e}");
                 e.to_string()
@@ -636,7 +680,9 @@ impl App {
         state.on_set_exclusive(move |on| {
             let engine = &app.sink;
             let shown = app.shown_devices.borrow();
-            let Some(row) = shown.1.current.and_then(|i| shown.1.rows.get(i)) else { return };
+            let Some(row) = shown.1.current.and_then(|i| shown.1.rows.get(i)) else {
+                return;
+            };
             // Dejar apagado lo que ya está apagado no corta nada.
             engine.set_exclusive(row.choice.clone(), on, on != shown.0.exclusive);
         });
@@ -721,7 +767,10 @@ impl App {
         self.window().on_load_folder(move || {
             let app = app.clone();
             slint::spawn_local(async move {
-                let Some(folder) = app.pick_folder(&i18n::texts(app.lang()).select_folder_title).await else {
+                let Some(folder) = app
+                    .pick_folder(&i18n::texts(app.lang()).select_folder_title)
+                    .await
+                else {
                     return;
                 };
 
@@ -835,9 +884,7 @@ impl App {
         self.window().on_open_url(|url| {
             let url = url.to_string();
             std::thread::spawn(move || {
-                let _ = std::process::Command::new("xdg-open")
-                    .arg(&url)
-                    .status();
+                let _ = std::process::Command::new("xdg-open").arg(&url).status();
             });
         });
     }
@@ -968,28 +1015,41 @@ impl App {
     fn register_language(self: &Rc<Self>) {
         self.apply_language(self.lang());
         let app = self.clone();
-        self.window().global::<I18n>().on_set_language(move |value| {
-            let lang = Lang::from_u8(value as u8);
-            if let Err(e) = app.db.put_language(lang.as_u8()) {
-                eprintln!("AURUM: no se pudo guardar el idioma: {e}");
-            }
-            app.apply_language(lang);
-        });
+        self.window()
+            .global::<I18n>()
+            .on_set_language(move |value| {
+                let lang = Lang::from_u8(value as u8);
+                if let Err(e) = app.db.put_language(lang.as_u8()) {
+                    eprintln!("AURUM: no se pudo guardar el idioma: {e}");
+                }
+                app.apply_language(lang);
+            });
     }
 
     // Texto de OUTPUT: tasa real del stream y, si la elegida no está en
     // clock.allowed-rates de PipeWire, aviso de que el servidor remuestrea.
     fn output_status_text(&self, lang: Lang, chosen: u32) -> String {
-        let fmt = |r: u32| if r % 1000 == 0 { format!("{} kHz", r / 1000) }
-            else { format!("{:.1} kHz", r as f32 / 1000.0) };
+        let fmt = |r: u32| {
+            if r % 1000 == 0 {
+                format!("{} kHz", r / 1000)
+            } else {
+                format!("{:.1} kHz", r as f32 / 1000.0)
+            }
+        };
         let allowed = crate::utils::pipewire_allowed_rates();
         match allowed {
             // Una tasa recién elegida todavía no corre: el aviso vale solo
             // para la que se aplicó al arrancar.
-            Some(list) if !list.contains(&chosen)
-                && crate::utils::effective_output_rate(chosen) == self.output_rate =>
-                i18n::output_capped(lang, &fmt(chosen),
-                    &fmt(crate::utils::effective_output_rate(chosen))),
+            Some(list)
+                if !list.contains(&chosen)
+                    && crate::utils::effective_output_rate(chosen) == self.output_rate =>
+            {
+                i18n::output_capped(
+                    lang,
+                    &fmt(chosen),
+                    &fmt(crate::utils::effective_output_rate(chosen)),
+                )
+            }
             _ => fmt(self.output_rate),
         }
     }
@@ -997,10 +1057,12 @@ impl App {
     fn register_background(self: &Rc<Self>) {
         // Restore the saved background, if any and still readable.
         let saved = self.db.get_background();
-        self.window().set_glass_level(self.db.get_glass_level() as i32);
+        self.window()
+            .set_glass_level(self.db.get_glass_level() as i32);
         self.window().set_dim_level(self.db.get_dim_level() as i32);
         self.window().set_pure_dark(self.db.get_pure_dark());
-        self.window().set_output_rate(self.db.get_output_rate() as i32);
+        self.window()
+            .set_output_rate(self.db.get_output_rate() as i32);
         self.apply_background(saved.as_deref());
 
         let app = self.clone();
@@ -1010,7 +1072,10 @@ impl App {
                 let texts = i18n::texts(app.lang());
                 let dialog = rfd::AsyncFileDialog::new()
                     .set_title(texts.choose_image_title.as_str())
-                    .add_filter(texts.images_filter.as_str(), &["jpg", "jpeg", "png", "webp", "bmp"]);
+                    .add_filter(
+                        texts.images_filter.as_str(),
+                        &["jpg", "jpeg", "png", "webp", "bmp"],
+                    );
                 let Some(file) = dialog.pick_file().await else {
                     return;
                 };
@@ -1078,15 +1143,13 @@ impl App {
 
     fn register_play_pause(self: &Rc<Self>) {
         let app = self.clone();
-        self.window()
-            .global::<PlayState>()
-            .on_play_pause(move || {
-                if app.sink.is_paused() {
-                    app.sink.play();
-                } else {
-                    app.sink.pause();
-                }
-            });
+        self.window().global::<PlayState>().on_play_pause(move || {
+            if app.sink.is_paused() {
+                app.sink.play();
+            } else {
+                app.sink.pause();
+            }
+        });
     }
 
     fn register_release_device(self: &Rc<Self>) {
@@ -1101,7 +1164,9 @@ impl App {
         self.window()
             .global::<PlayState>()
             .on_fix_server_volume(move || {
-                let Some(node) = app.fix_node.borrow().clone() else { return };
+                let Some(node) = app.fix_node.borrow().clone() else {
+                    return;
+                };
                 // pw-dump bloquea: fuera del hilo de la interfaz.
                 std::thread::spawn(move || {
                     crate::nodes::bring_to_unity(&node);
@@ -1122,17 +1187,19 @@ impl App {
 
     fn register_seek(self: &Rc<Self>) {
         let app = self.clone();
-        self.window().global::<PlayState>().on_seek(move |progress| {
-            let dur = app.now_playing_duration();
-            let target = Duration::from_secs_f64(progress as f64 * dur);
-            app.sink.seek(target);
-            let window = app.window();
-            let np = window.global::<NowPlaying>();
-            np.set_progress(progress);
-            np.set_current_time_text(SharedString::from(format_duration_secs(
-                progress as f64 * dur,
-            )));
-        });
+        self.window()
+            .global::<PlayState>()
+            .on_seek(move |progress| {
+                let dur = app.now_playing_duration();
+                let target = Duration::from_secs_f64(progress as f64 * dur);
+                app.sink.seek(target);
+                let window = app.window();
+                let np = window.global::<NowPlaying>();
+                np.set_progress(progress);
+                np.set_current_time_text(SharedString::from(format_duration_secs(
+                    progress as f64 * dur,
+                )));
+            });
     }
 
     fn register_next(self: &Rc<Self>) {
@@ -1175,7 +1242,6 @@ impl App {
         });
     }
 
-
     /// Repeat button / `R` key: cycle Off -> All -> One and persist the choice.
     fn register_repeat(self: &Rc<Self>) {
         let window = self.window();
@@ -1185,7 +1251,9 @@ impl App {
         ps.on_repeat_cycled(move || {
             let next = app.repeat.get().next();
             app.repeat.set(next);
-            app.window().global::<PlayState>().set_repeat_mode(next.as_u8() as i32);
+            app.window()
+                .global::<PlayState>()
+                .set_repeat_mode(next.as_u8() as i32);
             if let Err(e) = app.db.put_repeat_mode(next.as_u8()) {
                 eprintln!("Failed to save repeat mode: {e}");
             }
@@ -1213,7 +1281,8 @@ impl App {
                 app.poll_deferred_scroll();
                 app.poll_waveform_resize();
 
-                if app.scan_pending.get() && !app.window().global::<TrackListState>().get_loading() {
+                if app.scan_pending.get() && !app.window().global::<TrackListState>().get_loading()
+                {
                     app.scan_pending.set(false);
                     app.library.reload();
                 }

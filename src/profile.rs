@@ -23,8 +23,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const BINCODE_CONFIG: bincode::config::Configuration<bincode::config::LittleEndian, bincode::config::Varint> =
-    bincode::config::standard();
+const BINCODE_CONFIG: bincode::config::Configuration<
+    bincode::config::LittleEndian,
+    bincode::config::Varint,
+> = bincode::config::standard();
 
 /// Clave canónica de un perfil: `USB=<usbid>:<serie>`, `USB=<usbid>` o
 /// `CARD=<id>`. La de un dispositivo presente sale de `DeviceIdent::key`.
@@ -99,7 +101,8 @@ impl Serial {
     /// Clasifica lo leído. La lista de genéricas es heurística.
     pub fn parse(raw: &str) -> Self {
         let text = raw.trim();
-        if text.is_empty() || text.len() > MAX_SERIAL || !text.bytes().all(|b| b.is_ascii_graphic()) {
+        if text.is_empty() || text.len() > MAX_SERIAL || !text.bytes().all(|b| b.is_ascii_graphic())
+        {
             return Self::Invalid(text.escape_default().take(MAX_SERIAL).collect());
         }
         let upper = text.to_ascii_uppercase();
@@ -109,7 +112,9 @@ impl Serial {
         let zeros = upper.trim_start_matches('0').len() <= 1 && upper.starts_with('0');
         // Una escalera: 12345678, 0123456789ABCDEF.
         let ladder = upper.len() >= 4
-            && ["0123456789ABCDEF", "1234567890"].iter().any(|s| s.starts_with(&upper));
+            && ["0123456789ABCDEF", "1234567890"]
+                .iter()
+                .any(|s| s.starts_with(&upper));
         if repeated || zeros || ladder {
             Self::Generic(text.to_string())
         } else {
@@ -322,7 +327,10 @@ fn decode(bytes: &[u8]) -> Result<DeviceProfile> {
 impl DeviceProfile {
     /// Veredicto de una tasa DSD nativa. `Untested` si nunca se registró.
     pub fn native_verdict(&self, dsd_rate: u32) -> RateVerdict {
-        self.dsd_native.get(&dsd_rate).copied().unwrap_or(RateVerdict::Untested)
+        self.dsd_native
+            .get(&dsd_rate)
+            .copied()
+            .unwrap_or(RateVerdict::Untested)
     }
 
     pub fn allows_native(&self, dsd_rate: u32) -> bool {
@@ -443,11 +451,17 @@ impl ProfileStore {
         if let Some(usbid) = key.usbid() {
             profile.usbid = Some(usbid.to_string());
         }
-        self.profiles.insert(key.as_str().as_bytes(), encode(&profile)?)?;
+        self.profiles
+            .insert(key.as_str().as_bytes(), encode(&profile)?)?;
         Ok(())
     }
 
-    pub fn set_native_verdict(&self, ident: &DeviceIdent, dsd_rate: u32, v: RateVerdict) -> Result<()> {
+    pub fn set_native_verdict(
+        &self,
+        ident: &DeviceIdent,
+        dsd_rate: u32,
+        v: RateVerdict,
+    ) -> Result<()> {
         let mut profile = self.for_write(ident)?;
         profile.dsd_native.insert(dsd_rate, v);
         profile.updated_at = now_secs();
@@ -456,7 +470,12 @@ impl ProfileStore {
 
     // DoP está implementado pero no se ofrece, a propósito: esto solo lo usan
     // las pruebas. Queda para quien quiera terminarlo en un fork.
-    pub fn set_dop_verdict(&self, ident: &DeviceIdent, dsd_rate: u32, v: RateVerdict) -> Result<()> {
+    pub fn set_dop_verdict(
+        &self,
+        ident: &DeviceIdent,
+        dsd_rate: u32,
+        v: RateVerdict,
+    ) -> Result<()> {
         let mut profile = self.for_write(ident)?;
         profile.dop.insert(dsd_rate, v);
         profile.updated_at = now_secs();
@@ -617,8 +636,14 @@ mod tests {
         let key = DeviceKey::new("Q1");
         {
             let s = store(&dir);
-            s.set_native_verdict(&card(key.card_id().unwrap()), 11_289_600, RateVerdict::Degraded).unwrap();
-            s.set_dop_verdict(&card(key.card_id().unwrap()), 5_644_800, RateVerdict::Clean).unwrap();
+            s.set_native_verdict(
+                &card(key.card_id().unwrap()),
+                11_289_600,
+                RateVerdict::Degraded,
+            )
+            .unwrap();
+            s.set_dop_verdict(&card(key.card_id().unwrap()), 5_644_800, RateVerdict::Clean)
+                .unwrap();
             s.persist().unwrap();
         }
         let s = store(&dir);
@@ -636,8 +661,17 @@ mod tests {
         let s = store(&dir);
         let q1 = DeviceKey::new("Q1");
         let other = card("DAC2");
-        s.set_native_verdict(&card(q1.card_id().unwrap()), 11_289_600, RateVerdict::Degraded).unwrap();
-        assert!(!s.get_or_default(&card(q1.card_id().unwrap())).unwrap().allows_native(11_289_600));
+        s.set_native_verdict(
+            &card(q1.card_id().unwrap()),
+            11_289_600,
+            RateVerdict::Degraded,
+        )
+        .unwrap();
+        assert!(
+            !s.get_or_default(&card(q1.card_id().unwrap()))
+                .unwrap()
+                .allows_native(11_289_600)
+        );
         assert!(s.get_or_default(&other).unwrap().allows_native(11_289_600));
     }
 
@@ -646,8 +680,17 @@ mod tests {
         let dir = TempDir::new("profile-unsupported");
         let s = store(&dir);
         let key = DeviceKey::new("Q1");
-        s.set_native_verdict(&card(key.card_id().unwrap()), 22_579_200, RateVerdict::Unsupported).unwrap();
-        assert!(!s.get_or_default(&card(key.card_id().unwrap())).unwrap().allows_native(22_579_200));
+        s.set_native_verdict(
+            &card(key.card_id().unwrap()),
+            22_579_200,
+            RateVerdict::Unsupported,
+        )
+        .unwrap();
+        assert!(
+            !s.get_or_default(&card(key.card_id().unwrap()))
+                .unwrap()
+                .allows_native(22_579_200)
+        );
     }
 
     #[test]
@@ -656,12 +699,20 @@ mod tests {
         let q1 = DeviceKey::new("Q1");
         {
             let s = store(&dir);
-            assert!(!s.get_or_default(&card(q1.card_id().unwrap())).unwrap().exclusive);
+            assert!(
+                !s.get_or_default(&card(q1.card_id().unwrap()))
+                    .unwrap()
+                    .exclusive
+            );
             s.set_exclusive(&card(q1.card_id().unwrap()), true).unwrap();
             s.persist().unwrap();
         }
         let s = store(&dir);
-        assert!(s.get_or_default(&card(q1.card_id().unwrap())).unwrap().exclusive);
+        assert!(
+            s.get_or_default(&card(q1.card_id().unwrap()))
+                .unwrap()
+                .exclusive
+        );
         assert!(!s.get_or_default(&card("DAC2")).unwrap().exclusive);
     }
 
@@ -693,13 +744,24 @@ mod tests {
         };
         let bytes = bincode::serde::encode_to_vec(&old, BINCODE_CONFIG).unwrap();
         s.profiles.insert(key.as_str().as_bytes(), bytes).unwrap();
-        assert!(!s.get_or_default(&card(key.card_id().unwrap())).unwrap().exclusive);
+        assert!(
+            !s.get_or_default(&card(key.card_id().unwrap()))
+                .unwrap()
+                .exclusive
+        );
         for on in [true, false, true] {
             s.set_exclusive(&card(key.card_id().unwrap()), on).unwrap();
-            assert_eq!(s.get_or_default(&card(key.card_id().unwrap())).unwrap().exclusive, on);
+            assert_eq!(
+                s.get_or_default(&card(key.card_id().unwrap()))
+                    .unwrap()
+                    .exclusive,
+                on
+            );
         }
         drop(s);
-        let profile = store(&dir).get_or_default(&card(key.card_id().unwrap())).unwrap();
+        let profile = store(&dir)
+            .get_or_default(&card(key.card_id().unwrap()))
+            .unwrap();
         assert!(profile.exclusive);
         assert_eq!(profile.native_verdict(2_822_400), RateVerdict::Degraded);
     }
@@ -766,7 +828,8 @@ mod tests {
         let s = store(&dir);
         let one = usb("Audio", Q1, "FA101293");
         let two = usb("Audio", Q1, "FA101294");
-        s.set_native_verdict(&one, 2_822_400, RateVerdict::Degraded).unwrap();
+        s.set_native_verdict(&one, 2_822_400, RateVerdict::Degraded)
+            .unwrap();
         s.set_exclusive(&one, true).unwrap();
         assert_eq!(s.load_for(&two).unwrap().0, DeviceProfile::default());
         s.set_exclusive(&two, true).unwrap();
@@ -787,7 +850,10 @@ mod tests {
         // Otra unidad sin serie que sirva comparte el perfil.
         let (profile, identity) = s.load_for(&usb("Q1_1", Q1, "0000")).unwrap();
         assert!(profile.exclusive);
-        assert_eq!(identity.strength, Strength::Model(Serial::Generic("0000".into())));
+        assert_eq!(
+            identity.strength,
+            Strength::Model(Serial::Generic("0000".into()))
+        );
         assert!(identity.is_notable());
     }
 
@@ -908,7 +974,8 @@ mod tests {
         let s = store(&dir);
         let base = DeviceKey::new("Q1");
         let ident = usb("Q1", Q1, "FA101293");
-        s.set_native_verdict(&ident, 2_822_400, RateVerdict::Clean).unwrap();
+        s.set_native_verdict(&ident, 2_822_400, RateVerdict::Clean)
+            .unwrap();
         old_record(&s, &base);
         let (profile, identity) = s.load_for(&ident).unwrap();
         assert_eq!(identity.migrated_from, None);
@@ -923,7 +990,8 @@ mod tests {
         let s = store(&dir);
         old_record(&s, &DeviceKey::new("Q1"));
         let ident = usb("Q1", Q1, "FA101293");
-        s.set_dop_verdict(&ident, 5_644_800, RateVerdict::Clean).unwrap();
+        s.set_dop_verdict(&ident, 5_644_800, RateVerdict::Clean)
+            .unwrap();
         let profile = s.get_or_default(&ident).unwrap();
         assert_eq!(profile.notes, "viejo");
         assert!(!profile.exclusive && profile.confirm_exclusive);
@@ -948,7 +1016,10 @@ mod tests {
         assert_eq!(profile, DeviceProfile::default());
         assert_eq!(identity.migrated_from, None);
         assert_eq!(identity.unmigrated, Some(base.clone()));
-        assert!(matches!(identity.strength, Strength::Model(Serial::Unreadable(_))));
+        assert!(matches!(
+            identity.strength,
+            Strength::Model(Serial::Unreadable(_))
+        ));
         assert_eq!(s.list_keys().unwrap(), [base]);
     }
 
@@ -961,8 +1032,14 @@ mod tests {
         let blind = unreadable("Q1");
         assert!(s.set_exclusive(&blind, true).is_err());
         s.set_exclusive(&blind, false).unwrap();
-        assert!(s.set_native_verdict(&blind, 2_822_400, RateVerdict::Clean).is_err());
-        assert!(s.set_dop_verdict(&blind, 5_644_800, RateVerdict::Clean).is_err());
+        assert!(
+            s.set_native_verdict(&blind, 2_822_400, RateVerdict::Clean)
+                .is_err()
+        );
+        assert!(
+            s.set_dop_verdict(&blind, 5_644_800, RateVerdict::Clean)
+                .is_err()
+        );
         assert_eq!(s.list_keys().unwrap(), [base]);
         // Cuando la serie vuelve a leerse, lo viejo sigue entero.
         let ident = usb("Q1", Q1, "FA101293");
@@ -990,7 +1067,8 @@ mod tests {
         let dir = TempDir::new("profile-weak-strong");
         let s = store(&dir);
         let weak = usb("Q1", Q1, "0000");
-        s.set_native_verdict(&weak, 2_822_400, RateVerdict::Degraded).unwrap();
+        s.set_native_verdict(&weak, 2_822_400, RateVerdict::Degraded)
+            .unwrap();
         s.set_exclusive(&weak, true).unwrap();
         // Un resto más viejo no le gana al débil.
         let leftover = DeviceKey::new("Q1");
@@ -1019,7 +1097,8 @@ mod tests {
             let s = store(&dir);
             s.set_exclusive(&usb("Q1", Q1, "0000"), true).unwrap();
             // La migración la dispara una escritura, no una carga.
-            s.set_dop_verdict(&ident, 5_644_800, RateVerdict::Clean).unwrap();
+            s.set_dop_verdict(&ident, 5_644_800, RateVerdict::Clean)
+                .unwrap();
             s.persist().unwrap();
         }
         let s = store(&dir);
@@ -1045,7 +1124,10 @@ mod tests {
         let bytes = bincode::serde::encode_to_vec(&old, BINCODE_CONFIG).unwrap();
         let profile = decode(&bytes).unwrap();
         assert!(profile.exclusive && !profile.confirm_exclusive);
-        assert_eq!((profile.notes.as_str(), profile.usbid.as_deref()), ("7g", Some(Q1)));
+        assert_eq!(
+            (profile.notes.as_str(), profile.usbid.as_deref()),
+            ("7g", Some(Q1))
+        );
     }
 
     #[test]
@@ -1086,7 +1168,8 @@ mod tests {
         let dir = TempDir::new("profile-forget");
         let s = store(&dir);
         let key = DeviceKey::new("Q1");
-        s.set_native_verdict(&card(key.card_id().unwrap()), 2_822_400, RateVerdict::Clean).unwrap();
+        s.set_native_verdict(&card(key.card_id().unwrap()), 2_822_400, RateVerdict::Clean)
+            .unwrap();
         s.forget(&key).unwrap();
         assert!(s.get(&card(key.card_id().unwrap())).unwrap().is_none());
         assert!(s.list_keys().unwrap().is_empty());
@@ -1123,7 +1206,10 @@ mod tests {
         s.put(&base, &old).unwrap();
         let (moved, identity) = s.load_for(&usb("Q1", Q1, "FA101293")).unwrap();
         assert_eq!(identity.migrated_from, Some(base));
-        assert_eq!(moved.dop, BTreeMap::from([(5_644_800, RateVerdict::Degraded)]));
+        assert_eq!(
+            moved.dop,
+            BTreeMap::from([(5_644_800, RateVerdict::Degraded)])
+        );
         assert!(!moved.allows_dop(2_822_400));
     }
 }

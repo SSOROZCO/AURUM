@@ -12,7 +12,12 @@ impl Iterator for Saw {
 }
 
 fn main() {
-    for &(fin, fout) in &[(44100u32, 48000u32), (44100, 352800), (44100, 384000), (96000, 384000)] {
+    for &(fin, fout) in &[
+        (44100u32, 48000u32),
+        (44100, 352800),
+        (44100, 384000),
+        (96000, 384000),
+    ] {
         let t0 = Instant::now();
         let first = brugv::Core::new(fin, fout);
         let mut cores = [brugv::Core::share_from(&first), first];
@@ -33,7 +38,11 @@ fn main() {
             }
         }
         let dt = t.elapsed().as_secs_f64();
-        println!("{fin} -> {fout}: tabla {:.1} ms; 30 s de audio en {:.2} s = {:.0}x tiempo real (acc {acc:.1})",
-                 setup.as_secs_f64() * 1e3, dt, 30.0 / dt);
+        println!(
+            "{fin} -> {fout}: tabla {:.1} ms; 30 s de audio en {:.2} s = {:.0}x tiempo real (acc {acc:.1})",
+            setup.as_secs_f64() * 1e3,
+            dt,
+            30.0 / dt
+        );
     }
 }

@@ -1,35 +1,35 @@
+mod alsa_sink;
 mod app;
 mod audio;
+mod brugv;
 mod db;
+mod decode;
+mod devices;
 mod dsd;
+mod engine;
+mod hal;
 mod i18n;
+mod ladder;
 mod library;
 mod mpris;
-mod brugv;
+mod nodes;
+mod packer;
+mod panel;
+mod player;
+mod probe;
+mod profile;
+mod registry;
+mod resample;
+mod ring;
 mod scan;
+mod selector;
+mod server_sink;
+mod session;
 mod state;
 mod track_list;
 mod utils;
-mod waveform;
-mod probe;
 mod verdict;
-mod profile;
-mod packer;
-mod hal;
-mod ladder;
-mod engine;
-mod session;
-mod decode;
-mod devices;
-mod ring;
-mod resample;
-mod player;
-mod selector;
-mod alsa_sink;
-mod server_sink;
-mod nodes;
-mod panel;
-mod registry;
+mod waveform;
 
 use anyhow::Result;
 use app::App;
@@ -119,22 +119,34 @@ fn main() -> Result<()> {
     let chosen_rate = db.get_output_rate();
     let output_rate = utils::effective_output_rate(chosen_rate);
     if output_rate != chosen_rate {
-        eprintln!("AURUM: {} Hz no esta en clock.allowed-rates de PipeWire, conversión DSD a {} Hz", chosen_rate, output_rate);
+        eprintln!(
+            "AURUM: {} Hz no esta en clock.allowed-rates de PipeWire, conversión DSD a {} Hz",
+            chosen_rate, output_rate
+        );
     }
     eprintln!("AURUM: BYLGJA");
     let sink = Bylgja::spawn(db_dir.join("profiles.db"), output_rate);
     // La elección guardada va antes de que se pueda reproducir.
-    if let Some(choice) = db.get_output_device().and_then(|t| selector::Choice::decode(&t)) {
+    if let Some(choice) = db
+        .get_output_device()
+        .and_then(|t| selector::Choice::decode(&t))
+    {
         sink.select(choice, false);
     }
     sink.pause();
     sink.set_volume(saved_state.volume);
-    window
-        .global::<PlayState>()
-        .set_volume(saved_state.volume);
+    window.global::<PlayState>().set_volume(saved_state.volume);
 
     let last_folder = saved_state.last_folder.clone().unwrap_or_default();
-    let app = App::build(&window, track_list, sink, db, last_folder, output_rate, library)?;
+    let app = App::build(
+        &window,
+        track_list,
+        sink,
+        db,
+        last_folder,
+        output_rate,
+        library,
+    )?;
     app.register_all();
     app.restore_state(&saved_state);
 

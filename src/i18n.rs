@@ -51,7 +51,7 @@ fn english() -> Texts {
         app_menu: "AURUM menu".into(),
         settings_title: "Settings".into(),
         background_heading: "BACKGROUND".into(),
-        builtin_background: "Built-in galleon".into(),
+        builtin_background: "Built-in Libertad".into(),
         background_hint: "JPG or WebP, around 1920 × 1080 works best. Larger images are scaled down automatically.".into(),
         choose_image: "Choose image…".into(),
         reset: "Reset".into(),
@@ -165,7 +165,7 @@ fn castellano() -> Texts {
         app_menu: "Menú de AURUM".into(),
         settings_title: "Configuración".into(),
         background_heading: "FONDO".into(),
-        builtin_background: "Galeón incluido".into(),
+        builtin_background: "Libertad incluida".into(),
         background_hint: "JPG o WebP; se recomienda un tamaño cercano a 1920 × 1080. Las imágenes más grandes se reducen automáticamente.".into(),
         choose_image: "Elegir imagen…".into(),
         reset: "Restablecer".into(),
@@ -309,7 +309,11 @@ pub fn analysing(lang: Lang, done: u64, total: u64) -> String {
         Lang::EnGb => "Analysing...",
         Lang::EsRp => "Analizando...",
     };
-    format!("{verb} {}/{}", thousands(lang, done), thousands(lang, total))
+    format!(
+        "{verb} {}/{}",
+        thousands(lang, done),
+        thousands(lang, total)
+    )
 }
 
 /// Avisos de la Biblioteca. Se guarda el motivo y no la frase, para poder
@@ -340,20 +344,38 @@ impl Notice {
             EsRp => es.to_string(),
         };
         match self {
-            AlreadyAdded => fixed("That folder is already in the library.",
-                "Esa carpeta ya está en la biblioteca."),
-            InsideAnother => fixed("That folder is inside one already added.",
-                "Esa carpeta está dentro de otra ya agregada."),
-            ContainsAnother => fixed("That folder contains one already added.",
-                "Esa carpeta contiene a otra ya agregada."),
-            Unreadable => fixed("That folder cannot be read.", "No se puede leer esa carpeta."),
-            ScanNotStarted => fixed("The scan could not be started.",
-                "No se pudo iniciar el escaneo."),
-            NotSaved => fixed("The folder could not be saved.", "No se pudo guardar la carpeta."),
-            NotRemoved => fixed("The folder could not be removed.",
-                "No se pudo quitar la carpeta."),
-            NotCleared => fixed("The library could not be emptied.",
-                "No se pudo vaciar la biblioteca."),
+            AlreadyAdded => fixed(
+                "That folder is already in the library.",
+                "Esa carpeta ya está en la biblioteca.",
+            ),
+            InsideAnother => fixed(
+                "That folder is inside one already added.",
+                "Esa carpeta está dentro de otra ya agregada.",
+            ),
+            ContainsAnother => fixed(
+                "That folder contains one already added.",
+                "Esa carpeta contiene a otra ya agregada.",
+            ),
+            Unreadable => fixed(
+                "That folder cannot be read.",
+                "No se puede leer esa carpeta.",
+            ),
+            ScanNotStarted => fixed(
+                "The scan could not be started.",
+                "No se pudo iniciar el escaneo.",
+            ),
+            NotSaved => fixed(
+                "The folder could not be saved.",
+                "No se pudo guardar la carpeta.",
+            ),
+            NotRemoved => fixed(
+                "The folder could not be removed.",
+                "No se pudo quitar la carpeta.",
+            ),
+            NotCleared => fixed(
+                "The library could not be emptied.",
+                "No se pudo vaciar la biblioteca.",
+            ),
             NotCleaned(name) => match lang {
                 EnGb => format!("{name} could not be cleaned up."),
                 EsRp => format!("No se pudo limpiar {name}."),
@@ -374,8 +396,10 @@ impl Notice {
                     "Parece que el disco de {name} no está conectado. Se conserva como estaba."
                 ),
             },
-            Skipped(1) => fixed("Skipped 1 folder that could not be read.",
-                "Se saltó 1 carpeta que no se pudo leer."),
+            Skipped(1) => fixed(
+                "Skipped 1 folder that could not be read.",
+                "Se saltó 1 carpeta que no se pudo leer.",
+            ),
             Skipped(n) => {
                 let n = thousands(lang, *n as u64);
                 match lang {
@@ -401,10 +425,14 @@ pub fn stats(lang: Lang, albums: u64, tracks: u64, bytes: u64) -> String {
         Lang::EnGb => (["album", "albums"], ["track", "tracks"]),
         Lang::EsRp => (["álbum", "álbumes"], ["tema", "temas"]),
     };
-    let count = |n: u64, noun: [&str; 2]| {
-        format!("{} {}", thousands(lang, n), noun[usize::from(n != 1)])
-    };
-    format!("{} · {} · {} GB", count(albums, album), count(tracks, track), gb_text(lang, bytes))
+    let count =
+        |n: u64, noun: [&str; 2]| format!("{} {}", thousands(lang, n), noun[usize::from(n != 1)]);
+    format!(
+        "{} · {} · {} GB",
+        count(albums, album),
+        count(tracks, track),
+        gb_text(lang, bytes)
+    )
 }
 
 /// Entero con separador de miles según el idioma.
@@ -470,7 +498,13 @@ mod tests {
         let gb = 31_100_000_000;
         assert_eq!(stats(Lang::EsRp, 1, 1, gb), "1 álbum · 1 tema · 31,1 GB");
         assert_eq!(stats(Lang::EnGb, 1, 1, gb), "1 album · 1 track · 31.1 GB");
-        assert_eq!(stats(Lang::EsRp, 1388, 0, gb), "1.388 álbumes · 0 temas · 31,1 GB");
-        assert_eq!(stats(Lang::EnGb, 1388, 2, gb), "1,388 albums · 2 tracks · 31.1 GB");
+        assert_eq!(
+            stats(Lang::EsRp, 1388, 0, gb),
+            "1.388 álbumes · 0 temas · 31,1 GB"
+        );
+        assert_eq!(
+            stats(Lang::EnGb, 1388, 2, gb),
+            "1,388 albums · 2 tracks · 31.1 GB"
+        );
     }
 }

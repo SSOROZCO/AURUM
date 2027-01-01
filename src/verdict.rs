@@ -417,12 +417,20 @@ pub enum DsdOutput {
 
 /// Portadora DoP de una tasa DSD: 16 bits DSD por muestra de 24.
 pub fn carrier_for_dop(dsd_rate: u32) -> Option<u32> {
-    if dsd_rate % 16 == 0 { Some(dsd_rate / 16) } else { None }
+    if dsd_rate % 16 == 0 {
+        Some(dsd_rate / 16)
+    } else {
+        None
+    }
 }
 
 /// Tasa ALSA de DSD nativo: bits DSD por muestra según el formato.
 pub fn carrier_for_native(dsd_rate: u32, divisor: u32) -> Option<u32> {
-    if divisor > 0 && dsd_rate % divisor == 0 { Some(dsd_rate / divisor) } else { None }
+    if divisor > 0 && dsd_rate % divisor == 0 {
+        Some(dsd_rate / divisor)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -811,7 +819,11 @@ pub fn assess(facts: &Facts) -> PathVerdict {
         severity,
         findings,
         history,
-        dsd_path: if facts.dsd_source { facts.dsd_output } else { DsdOutput::None },
+        dsd_path: if facts.dsd_source {
+            facts.dsd_output
+        } else {
+            DsdOutput::None
+        },
         server_node: facts.server_node.clone(),
     }
 }
@@ -833,8 +845,14 @@ mod tests {
         f.source_depth = SourceDepth::Integer(16);
         f.written_format = Some(SampleFormat::S32Le);
         let v = assess(&f);
-        assert_eq!(v.lines_es(), ["relleno de ceros hasta la palabra del dispositivo: 16 bits → S32_LE"]);
-        assert_eq!(v.lines_en(), ["zero-padded to the device word: 16 bits → S32_LE"]);
+        assert_eq!(
+            v.lines_es(),
+            ["relleno de ceros hasta la palabra del dispositivo: 16 bits → S32_LE"]
+        );
+        assert_eq!(
+            v.lines_en(),
+            ["zero-padded to the device word: 16 bits → S32_LE"]
+        );
     }
 
     #[test]
@@ -1042,7 +1060,13 @@ mod tests {
         f.negotiated_rate = Some(48_000);
         f.measured_rate = Some(48_000.0);
         let v = assess(&f);
-        assert_eq!(v.reasons().iter().filter(|r| **r == Reason::Resampled).count(), 1);
+        assert_eq!(
+            v.reasons()
+                .iter()
+                .filter(|r| **r == Reason::Resampled)
+                .count(),
+            1
+        );
         assert_eq!(Reason::Resampled.code(), "resampled");
     }
 
@@ -1131,7 +1155,12 @@ mod tests {
     fn failure_is_pushed() {
         let mut f = Facts::default();
         f.failures = vec![Failure::new(Reason::DeviceBusy)];
-        assert!(assess(&f).history().iter().any(|x| x.reason == Reason::DeviceBusy));
+        assert!(
+            assess(&f)
+                .history()
+                .iter()
+                .any(|x| x.reason == Reason::DeviceBusy)
+        );
     }
 
     #[test]
@@ -1164,7 +1193,10 @@ mod tests {
         f.software_volume_db = -3.0;
         f.eq_bands = 5;
         let lines = assess(&f).lines_en();
-        let volume = lines.iter().find(|l| l.contains("software volume")).unwrap();
+        let volume = lines
+            .iter()
+            .find(|l| l.contains("software volume"))
+            .unwrap();
         let dsp = lines.iter().find(|l| l.contains("DSP active")).unwrap();
         assert!(volume.contains("-3.0 dB"));
         assert!(!volume.contains("bandas"));
@@ -1206,7 +1238,10 @@ mod tests {
 
     #[test]
     fn narrowed_f64_is_declared_in_both_languages() {
-        let f = Facts { source_narrowed: true, ..Facts::default() };
+        let f = Facts {
+            source_narrowed: true,
+            ..Facts::default()
+        };
         let v = assess(&f);
         assert_eq!(v.severity(), Severity::NotBitPerfect);
         assert!(v.lines_es()[0].starts_with("float de 64 bits"));
@@ -1365,16 +1400,35 @@ mod tests {
         f.exclusive = false;
         f.server_volume_percent = Some(150.0);
         let v = assess(&f);
-        let c = v.findings().iter().find(|x| x.reason == Reason::ServerClipping).unwrap();
+        let c = v
+            .findings()
+            .iter()
+            .find(|x| x.reason == Reason::ServerClipping)
+            .unwrap();
         assert_eq!(c.severity(), Severity::Degraded);
         assert!(c.render_line(Lang::Es).contains("150%"));
         f.exclusive = true;
-        assert!(!assess(&f).findings().iter().any(|x| x.reason == Reason::ServerClipping));
+        assert!(
+            !assess(&f)
+                .findings()
+                .iter()
+                .any(|x| x.reason == Reason::ServerClipping)
+        );
         f.exclusive = false;
         f.server_volume_percent = Some(100.0);
-        assert!(!assess(&f).findings().iter().any(|x| x.reason == Reason::ServerClipping));
+        assert!(
+            !assess(&f)
+                .findings()
+                .iter()
+                .any(|x| x.reason == Reason::ServerClipping)
+        );
         f.server_volume_percent = None;
-        assert!(!assess(&f).findings().iter().any(|x| x.reason == Reason::ServerClipping));
+        assert!(
+            !assess(&f)
+                .findings()
+                .iter()
+                .any(|x| x.reason == Reason::ServerClipping)
+        );
     }
 
     // --- Unmeasured según lo confirmado ---
@@ -1385,7 +1439,11 @@ mod tests {
         f.measured_rate = None;
         f.negotiated_rate = Some(48_000);
         let v = assess(&f);
-        let u = v.findings().iter().find(|x| x.reason == Reason::Unmeasured).unwrap();
+        let u = v
+            .findings()
+            .iter()
+            .find(|x| x.reason == Reason::Unmeasured)
+            .unwrap();
         assert_eq!(u.severity(), Severity::Degraded);
     }
 
@@ -1395,7 +1453,11 @@ mod tests {
         f.measured_rate = None;
         f.negotiated_rate = None;
         let v = assess(&f);
-        let u = v.findings().iter().find(|x| x.reason == Reason::Unmeasured).unwrap();
+        let u = v
+            .findings()
+            .iter()
+            .find(|x| x.reason == Reason::Unmeasured)
+            .unwrap();
         assert_eq!(u.severity(), Severity::Degraded);
     }
 
@@ -1476,12 +1538,18 @@ mod tests {
 
     #[test]
     fn rate_rejected_is_red() {
-        assert_eq!(exhausted_with(Reason::RateRejected), Severity::NotBitPerfect);
+        assert_eq!(
+            exhausted_with(Reason::RateRejected),
+            Severity::NotBitPerfect
+        );
     }
 
     #[test]
     fn format_rejected_is_red() {
-        assert_eq!(exhausted_with(Reason::FormatRejected), Severity::NotBitPerfect);
+        assert_eq!(
+            exhausted_with(Reason::FormatRejected),
+            Severity::NotBitPerfect
+        );
     }
 
     #[test]
@@ -1555,7 +1623,10 @@ mod tests {
         let separator = text.find(HISTORY_SEPARATOR).unwrap();
         let header = text.find("Historial de intentos").unwrap();
         let old = text.find("(xrun)").unwrap();
-        assert!(live < separator && separator < header && header < old, "{text}");
+        assert!(
+            live < separator && separator < header && header < old,
+            "{text}"
+        );
     }
 
     #[test]
@@ -1611,11 +1682,12 @@ mod tests {
         let mut f = Facts::default();
         f.exclusive = false;
         let v = assess(&f);
-        let shared = v.findings().iter().find(|x| x.reason == Reason::SharedServer).unwrap();
-        assert_eq!(
-            shared.describe_es(),
-            "sale por PipeWire: sin nodo fijado"
-        );
+        let shared = v
+            .findings()
+            .iter()
+            .find(|x| x.reason == Reason::SharedServer)
+            .unwrap();
+        assert_eq!(shared.describe_es(), "sale por PipeWire: sin nodo fijado");
         assert_eq!(
             shared.describe_en(),
             "routed through PipeWire: no node pinned"
@@ -1630,7 +1702,10 @@ mod tests {
         f.server_node = Some("alsa_output.usb-Q1".into());
         let v = assess(&f);
         assert_eq!(v.findings()[0].reason, Reason::SharedServer);
-        assert_eq!(v.findings()[0].detail.as_deref(), Some("alsa_output.usb-Q1"));
+        assert_eq!(
+            v.findings()[0].detail.as_deref(),
+            Some("alsa_output.usb-Q1")
+        );
     }
 
     #[test]

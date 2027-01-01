@@ -116,7 +116,10 @@ fn quantize(x: f64, bits: u32) -> (i32, bool) {
     let half = (1u64 << (bits - 1)) as f64;
     let rounded = x.round_ties_even();
     let clipped = rounded < -half || rounded > half - 1.0;
-    ((rounded.clamp(-half, half - 1.0) as i32) << (32 - bits), clipped)
+    (
+        (rounded.clamp(-half, half - 1.0) as i32) << (32 - bits),
+        clipped,
+    )
 }
 
 /// Cuenta las muestras que difieren, comparando de a `width` bytes.
@@ -151,7 +154,12 @@ fn dsd_byte(channel: &[u8], i: usize, msb_first: bool) -> u8 {
 }
 
 fn dsd_frames(channels: &[&[u8]], per_frame: usize) -> usize {
-    channels.iter().map(|c| c.len()).max().unwrap_or(0).div_ceil(per_frame)
+    channels
+        .iter()
+        .map(|c| c.len())
+        .max()
+        .unwrap_or(0)
+        .div_ceil(per_frame)
 }
 
 /// Canales ya separados a `DSD_U32_BE` entrelazado: cuatro bytes por canal y
@@ -318,7 +326,10 @@ impl Packer {
             }
             _ => {
                 let step = (1u64 << (32 - bits)) as f64;
-                self.justify(src)?.iter().map(|&v| f64::from(v) / step).collect()
+                self.justify(src)?
+                    .iter()
+                    .map(|&v| f64::from(v) / step)
+                    .collect()
             }
         };
         let mut out = Vec::with_capacity(values.len());
@@ -345,14 +356,19 @@ impl Packer {
             };
             if self.format == SampleFormat::DsdU32Be {
                 self.bytes.clear();
-                self.bytes.extend(words.iter().flat_map(|w| w.to_ne_bytes()));
+                self.bytes
+                    .extend(words.iter().flat_map(|w| w.to_ne_bytes()));
                 *out = SampleBlock::Dsd(&self.bytes);
-                return Ok(Written { samples: self.bytes.len() });
+                return Ok(Written {
+                    samples: self.bytes.len(),
+                });
             }
             self.b32.clear();
             self.b32.extend_from_slice(words);
             *out = SampleBlock::S32(&self.b32);
-            return Ok(Written { samples: words.len() });
+            return Ok(Written {
+                samples: words.len(),
+            });
         }
         let wide = match self.gain {
             None => self.justify(src)?,
@@ -362,7 +378,8 @@ impl Packer {
         match self.format {
             SampleFormat::S16Le => {
                 self.b16.clear();
-                self.b16.extend(wide.iter().map(|&v| ((v >> 16) as i16).to_le()));
+                self.b16
+                    .extend(wide.iter().map(|&v| ((v >> 16) as i16).to_le()));
                 *out = SampleBlock::S16(&self.b16);
             }
             SampleFormat::S24Le => {
@@ -487,13 +504,22 @@ mod tests {
 
     #[test]
     fn s16_passes_through() {
-        assert_eq!(bytes(S16Le, 16, SourceBlock::S16(&[0x1234, -2])), [0x34, 0x12, 0xFE, 0xFF]);
+        assert_eq!(
+            bytes(S16Le, 16, SourceBlock::S16(&[0x1234, -2])),
+            [0x34, 0x12, 0xFE, 0xFF]
+        );
     }
 
     #[test]
     fn s16_into_s32_pads_zeros_below() {
-        assert_eq!(bytes(S32Le, 16, SourceBlock::S16(&[0x1234])), [0, 0, 0x34, 0x12]);
-        assert_eq!(bytes(S32Le, 16, SourceBlock::S16(&[-1])), [0, 0, 0xFF, 0xFF]);
+        assert_eq!(
+            bytes(S32Le, 16, SourceBlock::S16(&[0x1234])),
+            [0, 0, 0x34, 0x12]
+        );
+        assert_eq!(
+            bytes(S32Le, 16, SourceBlock::S16(&[-1])),
+            [0, 0, 0xFF, 0xFF]
+        );
     }
 
     #[test]
@@ -530,7 +556,9 @@ mod tests {
     fn s24_out_of_range_is_pack_failed() {
         let mut p = Packer::new(S32Le, SourceDepth::Integer(24)).unwrap();
         let mut out = SampleBlock::S16(&[]);
-        let err = p.pack(&SourceBlock::S24In32(&[0x800000]), &mut out).unwrap_err();
+        let err = p
+            .pack(&SourceBlock::S24In32(&[0x800000]), &mut out)
+            .unwrap_err();
         assert_eq!(err.kind, SinkErrorKind::PackFailed);
     }
 
@@ -546,7 +574,8 @@ mod tests {
         let mut p = Packer::new(S16Le, SourceDepth::Float(32)).unwrap();
         {
             let mut out = SampleBlock::S16(&[]);
-            p.pack(&SourceBlock::F32(&[1.0, -1.0, 0.5]), &mut out).unwrap();
+            p.pack(&SourceBlock::F32(&[1.0, -1.0, 0.5]), &mut out)
+                .unwrap();
             assert_eq!(out, SampleBlock::S16(&[i16::MAX, i16::MIN, 16_384]));
         }
         let mut out = SampleBlock::S16(&[]);
@@ -581,7 +610,9 @@ mod tests {
         let r = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18];
         assert_eq!(
             dsd_u32_be(&[&l, &r], true),
-            [1, 2, 3, 4, 0x11, 0x12, 0x13, 0x14, 5, 6, 7, 8, 0x15, 0x16, 0x17, 0x18]
+            [
+                1, 2, 3, 4, 0x11, 0x12, 0x13, 0x14, 5, 6, 7, 8, 0x15, 0x16, 0x17, 0x18
+            ]
         );
         // LSB primero: se dan vuelta los bits de cada byte, no los bytes.
         assert_eq!(dsd_u32_be(&[&l[..4]], false), [0x80, 0x40, 0xC0, 0x20]);
@@ -591,7 +622,9 @@ mod tests {
     fn native_tail_is_filled_with_dsd_silence() {
         assert_eq!(
             dsd_u32_be(&[&[1, 2, 3, 4, 5], &[9]], true),
-            [1, 2, 3, 4, 9, 0x55, 0x55, 0x55, 5, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55]
+            [
+                1, 2, 3, 4, 9, 0x55, 0x55, 0x55, 5, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55
+            ]
         );
         // El relleno no se invierte aunque la fuente sea LSB.
         assert_eq!(dsd_u32_be(&[&[0x01]], false), [0x80, 0x55, 0x55, 0x55]);
@@ -605,8 +638,7 @@ mod tests {
         assert_eq!(
             dop_bytes(&dop_s32_le(&[&l, &r], true, 0)),
             [
-                0, 0x02, 0x01, 0x05, 0, 0x12, 0x11, 0x05,
-                0, 0x04, 0x03, 0xFA, 0, 0x14, 0x13, 0xFA,
+                0, 0x02, 0x01, 0x05, 0, 0x12, 0x11, 0x05, 0, 0x04, 0x03, 0xFA, 0, 0x14, 0x13, 0xFA,
             ]
         );
     }
@@ -619,7 +651,9 @@ mod tests {
         assert_eq!(split, dop_s32_le(&[&data], false, 0));
         assert_eq!(
             dop_bytes(&split),
-            [0, 0x40, 0x80, 0x05, 0, 0x20, 0xC0, 0xFA, 0, 0x60, 0xA0, 0x05]
+            [
+                0, 0x40, 0x80, 0x05, 0, 0x20, 0xC0, 0xFA, 0, 0x60, 0xA0, 0x05
+            ]
         );
     }
 
@@ -628,15 +662,17 @@ mod tests {
         assert_eq!(
             dop_bytes(&dop_s32_le(&[&[1, 2, 3], &[]], true, 0)),
             [
-                0, 2, 1, 0x05, 0, 0x55, 0x55, 0x05,
-                0, 0x55, 3, 0xFA, 0, 0x55, 0x55, 0xFA,
+                0, 2, 1, 0x05, 0, 0x55, 0x55, 0x05, 0, 0x55, 3, 0xFA, 0, 0x55, 0x55, 0xFA,
             ]
         );
     }
 
     #[test]
     fn a_raw_packer_copies_the_words_and_ignores_volume() {
-        let words = [i32::from_ne_bytes([1, 2, 3, 4]), i32::from_ne_bytes([5, 6, 7, 8])];
+        let words = [
+            i32::from_ne_bytes([1, 2, 3, 4]),
+            i32::from_ne_bytes([5, 6, 7, 8]),
+        ];
         for format in [DsdU32Be, S32Le] {
             let mut p = Packer::raw(format).unwrap();
             p.set_volume(-20.0);
@@ -680,11 +716,19 @@ mod tests {
 
     #[test]
     fn compare_finds_a_single_wrong_byte() {
-        assert_eq!(compare(&[1, 2, 3, 4, 5, 6], &[1, 2, 3, 4, 9, 6], 3), (1, Some(1)));
+        assert_eq!(
+            compare(&[1, 2, 3, 4, 5, 6], &[1, 2, 3, 4, 9, 6], 3),
+            (1, Some(1))
+        );
         assert_eq!(compare(&[1, 2], &[1, 2, 3, 4], 2), (1, Some(1)));
     }
 
-    fn at_volume(format: SampleFormat, depth: SourceDepth, db: f64, src: SourceBlock<'_>) -> (Vec<u8>, u64) {
+    fn at_volume(
+        format: SampleFormat,
+        depth: SourceDepth,
+        db: f64,
+        src: SourceBlock<'_>,
+    ) -> (Vec<u8>, u64) {
         let mut p = Packer::new(format, depth).unwrap();
         p.set_volume(db);
         let mut out = SampleBlock::S16(&[]);
@@ -717,7 +761,12 @@ mod tests {
             .collect();
         assert_eq!((got, clipped), (expected, 0));
         // En una palabra más ancha no se pierde la mitad.
-        let (got, _) = at_volume(S32Le, SourceDepth::Integer(16), half, SourceBlock::S16(&[3]));
+        let (got, _) = at_volume(
+            S32Le,
+            SourceDepth::Integer(16),
+            half,
+            SourceBlock::S16(&[3]),
+        );
         assert_eq!(got, (3i32 << 15).to_le_bytes());
         // El flotante se escala antes de cuantizar.
         let src = SourceBlock::F32(&[0.5]);

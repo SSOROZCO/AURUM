@@ -26,9 +26,14 @@ pub enum ResampleError {
     /// El máximo de cuadros por bloque es cero.
     ZeroBlock,
     /// La razón pide una tabla demasiado grande.
-    TooLarge { coefficients: usize },
+    TooLarge {
+        coefficients: usize,
+    },
     PartialFrame,
-    BlockTooBig { frames: usize, max: usize },
+    BlockTooBig {
+        frames: usize,
+        max: usize,
+    },
     /// Ya se vació la cola: falta `reset`.
     Finished,
 }
@@ -254,7 +259,9 @@ mod tests {
                 break;
             }
             let end = (at + size * 2).min(input.len());
-            out.extend(floats(r.process(SourceBlock::F32(&input[at..end])).unwrap()));
+            out.extend(floats(
+                r.process(SourceBlock::F32(&input[at..end])).unwrap(),
+            ));
             at = end;
         }
         if let Some(tail) = r.flush() {
@@ -292,7 +299,11 @@ mod tests {
         for (fin, fout) in RATIOS {
             let mut r = Resampler::new(fin, fout, 2, 1_000).unwrap();
             let split = run(&mut r, &input, &[1, 7, 1_000, 3, 64, 0, 511]);
-            assert_eq!(bits(&split), bits(&whole(fin, fout, &input)), "{fin}->{fout}");
+            assert_eq!(
+                bits(&split),
+                bits(&whole(fin, fout, &input)),
+                "{fin}->{fout}"
+            );
         }
     }
 
@@ -345,12 +356,18 @@ mod tests {
             ResampleError::Finished
         );
         r.reset();
-        assert_eq!(bits(&run(&mut r, &b, &[100])), bits(&whole(44_100, 48_000, &b)));
+        assert_eq!(
+            bits(&run(&mut r, &b, &[100])),
+            bits(&whole(44_100, 48_000, &b))
+        );
         // Un salto a mitad de tema, sin haber vaciado la cola.
         r.reset();
         r.process(SourceBlock::F32(&a)).unwrap();
         r.reset();
-        assert_eq!(bits(&run(&mut r, &b, &[100])), bits(&whole(44_100, 48_000, &b)));
+        assert_eq!(
+            bits(&run(&mut r, &b, &[100])),
+            bits(&whole(44_100, 48_000, &b))
+        );
     }
 
     /// Un tono de 0,5 en los dos canales, ya sin el arranque del filtro.

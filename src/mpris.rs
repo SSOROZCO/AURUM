@@ -55,7 +55,8 @@ impl MprisControls {
                     }
                     _ => {}
                 }
-            }).ok();
+            })
+            .ok();
         })?;
 
         Ok(Self {

@@ -105,18 +105,26 @@ export component NowPlayingView inherits Rectangle {
 
             Text {
                 text: I18n.artist(NowPlaying.artist).to-uppercase();
-                color: Theme.text-secondary;
-                font-size: 12px;
-                letter-spacing: 2px;
+                color: Theme.gold;
+                font-family: "Cinzel";
+                font-size: 15px;
+                letter-spacing: 3px;
                 overflow: elide;
             }
             Text {
                 text: NowPlaying.title;
                 color: Theme.text-primary;
+                font-family: "Cormorant Garamond";
                 font-size: 24px;
                 wrap: word-wrap;
                 overflow: elide;
             }
+            if NowPlaying.album-text != "": Text {
+                text: NowPlaying.album-text;
+                color: Theme.text-secondary;
+                font-size: 13px;
+ overflow: elide;
+ }
 
             Rectangle {
                 height: 1px;
@@ -146,8 +154,7 @@ export component NowPlayingView inherits Rectangle {
                 if NowPlaying.format-text != "": Badge { text: NowPlaying.format-text; }
                 if NowPlaying.sample-rate-text != "": Badge { text: NowPlaying.sample-rate-text; }
                 if NowPlaying.channels-text != "": Badge { text: NowPlaying.channels-text; }
-                if NowPlaying.year-text != "": Badge { text: NowPlaying.year-text; }
-            }
+                           }
 
             // Veredicto de BYLGJA. Sin tema abierto el nivel queda en 0.
             if root.has-track && NowPlaying.verdict-level != 0: VerticalLayout {
@@ -192,7 +199,13 @@ export component NowPlayingView inherits Rectangle {
                     overflow: elide;
                     max-height: 60px;
                 }
-                if NowPlaying.fix-server-volume: HorizontalLayout {
+                if NowPlaying.chain-text != "": Text {
+ text: NowPlaying.chain-text;
+ color: Theme.text-muted;
+ font-size: 11px;
+ overflow: elide;
+ }
+ if NowPlaying.fix-server-volume: HorizontalLayout {
                     alignment: start;
                     Rectangle {
                         border-radius: 6px;

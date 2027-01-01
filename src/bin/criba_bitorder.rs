@@ -21,14 +21,26 @@ fn main() {
             match (x, y) {
                 (Some(u), Some(v)) => {
                     n += 1;
-                    if u.to_bits() != v.to_bits() { diff += 1; }
-                    if (u - v).abs() > maxd { maxd = (u - v).abs(); }
+                    if u.to_bits() != v.to_bits() {
+                        diff += 1;
+                    }
+                    if (u - v).abs() > maxd {
+                        maxd = (u - v).abs();
+                    }
                 }
                 (None, None) => {}
-                _ => { println!("DSD{}: desalineacion de salida", sr / 44100); return; }
+                _ => {
+                    println!("DSD{}: desalineacion de salida", sr / 44100);
+                    return;
+                }
             }
         }
-        println!("DSD{:>3}: {} muestras, {} distintas, diferencia maxima {}",
-                 sr / 44100, n, diff, maxd);
+        println!(
+            "DSD{:>3}: {} muestras, {} distintas, diferencia maxima {}",
+            sr / 44100,
+            n,
+            diff,
+            maxd
+        );
     }
 }

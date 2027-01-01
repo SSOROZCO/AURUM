@@ -91,8 +91,7 @@ impl Registry {
 
     /// Dos unidades sin serie que sirva comparten clave: devuelve la primera.
     pub fn find(&self, key: &DeviceKey, device: u32) -> Option<&Entry> {
-        self
-            .devices
+        self.devices
             .iter()
             .find(|e| e.output.key() == *key && e.output.device == device)
     }
@@ -136,8 +135,8 @@ pub fn route(store: &ProfileStore, entry: &Entry, dsp: DspState) -> Result<Route
 mod tests {
     use super::*;
     use crate::devices::tests::{proc, sys};
-    use crate::profile::Strength;
     use crate::nodes::tests::{alpha, dump};
+    use crate::profile::Strength;
     use std::fs;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -153,7 +152,10 @@ mod tests {
 
     fn registry(tag: &str, json: String) -> (Registry, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
-        (Registry::new(proc(tag), sys(tag), Fixed(json, calls.clone())), calls)
+        (
+            Registry::new(proc(tag), sys(tag), Fixed(json, calls.clone())),
+            calls,
+        )
     }
 
     #[test]
@@ -179,7 +181,12 @@ mod tests {
         assert!(!off.policy.exclusive);
         assert_eq!(off.node, entry.node);
         store.set_exclusive(&entry.output.ident, true).unwrap();
-        assert!(route(&store, &entry, DspState::default()).unwrap().policy.exclusive);
+        assert!(
+            route(&store, &entry, DspState::default())
+                .unwrap()
+                .policy
+                .exclusive
+        );
 
         // Otra unidad con el mismo id ALSA: su propio perfil, sin opt-in.
         entry.output.ident.serial = crate::profile::Serial::Usable("OTRA1".into());

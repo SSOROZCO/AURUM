@@ -29,7 +29,10 @@ pub fn parse_dsd_header(path: &Path) -> std::io::Result<DsdInfo> {
         return parse_dff_header(&mut f);
     }
     if &hdr[0..4] != b"DSD " {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "no es DSF ni DFF"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "no es DSF ni DFF",
+        ));
     }
     let channels = u32::from_le_bytes(hdr[52..56].try_into().unwrap()) as usize;
     let sr = u32::from_le_bytes(hdr[56..60].try_into().unwrap()) as usize;
@@ -38,7 +41,10 @@ pub fn parse_dsd_header(path: &Path) -> std::io::Result<DsdInfo> {
         1 => false,
         8 => true,
         _ => {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "DSF con orden de bits desconocido"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "DSF con orden de bits desconocido",
+            ));
         }
     };
     let sample_count = u64::from_le_bytes(hdr[64..72].try_into().unwrap());
@@ -59,9 +65,15 @@ pub fn parse_dsd_header(path: &Path) -> std::io::Result<DsdInfo> {
 /// DFF (DSDIFF): chunks big-endian FRM8 / PROP / FS / CHNL / CMPR / DSD.
 /// Datos entrelazados por byte entre canales, bit mas significativo primero.
 fn parse_dff_header(f: &mut File) -> std::io::Result<DsdInfo> {
-    fn be_u64(b: &[u8]) -> u64 { u64::from_be_bytes(b.try_into().unwrap()) }
-    fn be_u32(b: &[u8]) -> u32 { u32::from_be_bytes(b.try_into().unwrap()) }
-    fn be_u16(b: &[u8]) -> u16 { u16::from_be_bytes(b.try_into().unwrap()) }
+    fn be_u64(b: &[u8]) -> u64 {
+        u64::from_be_bytes(b.try_into().unwrap())
+    }
+    fn be_u32(b: &[u8]) -> u32 {
+        u32::from_be_bytes(b.try_into().unwrap())
+    }
+    fn be_u16(b: &[u8]) -> u16 {
+        u16::from_be_bytes(b.try_into().unwrap())
+    }
     let mut sr = 0usize;
     let mut channels = 0usize;
     let mut data_offset = 0u64;
@@ -69,7 +81,9 @@ fn parse_dff_header(f: &mut File) -> std::io::Result<DsdInfo> {
     f.seek(SeekFrom::Start(16))?; // FRM8 + tamano + "DSD "
     loop {
         let mut head = [0u8; 12];
-        if f.read_exact(&mut head).is_err() { break; }
+        if f.read_exact(&mut head).is_err() {
+            break;
+        }
         let id = &head[0..4];
         let size = be_u64(&head[4..12]);
         let body = f.stream_position()?;
@@ -87,12 +101,24 @@ fn parse_dff_header(f: &mut File) -> std::io::Result<DsdInfo> {
                 let ssize = be_u64(&sh[4..12]);
                 let sbody = f.stream_position()?;
                 match &sh[0..4] {
-                    b"FS  " => { let mut b = [0u8; 4]; f.read_exact(&mut b)?; sr = be_u32(&b) as usize; }
-                    b"CHNL" => { let mut b = [0u8; 2]; f.read_exact(&mut b)?; channels = be_u16(&b) as usize; }
+                    b"FS  " => {
+                        let mut b = [0u8; 4];
+                        f.read_exact(&mut b)?;
+                        sr = be_u32(&b) as usize;
+                    }
+                    b"CHNL" => {
+                        let mut b = [0u8; 2];
+                        f.read_exact(&mut b)?;
+                        channels = be_u16(&b) as usize;
+                    }
                     b"CMPR" => {
-                        let mut b = [0u8; 4]; f.read_exact(&mut b)?;
+                        let mut b = [0u8; 4];
+                        f.read_exact(&mut b)?;
                         if &b != b"DSD " {
-                            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "DFF comprimido DST no soportado"));
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "DFF comprimido DST no soportado",
+                            ));
                         }
                     }
                     _ => {}
@@ -105,7 +131,10 @@ fn parse_dff_header(f: &mut File) -> std::io::Result<DsdInfo> {
         f.seek(SeekFrom::Start(body + size + (size % 2)))?;
     }
     if sr == 0 || channels == 0 || data_offset == 0 {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "DFF incompleto"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "DFF incompleto",
+        ));
     }
     let sample_count = data_size / channels as u64 * 8;
     Ok(DsdInfo {
@@ -247,9 +276,16 @@ impl DsdReader {
     pub fn open(path: &Path) -> std::io::Result<Self> {
         let info = parse_dsd_header(path)?;
         if info.channels == 0 || (!info.is_dff && info.block_size == 0) {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "cabecera DSD sin canales o bloque"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "cabecera DSD sin canales o bloque",
+            ));
         }
-        Ok(Self { file: File::open(path)?, info, at: 0 })
+        Ok(Self {
+            file: File::open(path)?,
+            info,
+            at: 0,
+        })
     }
 
     pub fn msb_first(&self) -> bool {
@@ -273,7 +309,9 @@ impl DsdReader {
         let mut out = vec![Vec::with_capacity(count); channels];
         if self.info.is_dff {
             let mut data = vec![0u8; count * channels];
-            self.file.seek(SeekFrom::Start(self.info.data_offset + self.at * channels as u64))?;
+            self.file.seek(SeekFrom::Start(
+                self.info.data_offset + self.at * channels as u64,
+            ))?;
             self.file.read_exact(&mut data)?;
             for frame in data.chunks_exact(channels) {
                 for (channel, &byte) in out.iter_mut().zip(frame) {
@@ -336,7 +374,9 @@ impl DsdStream {
     pub fn open(path: &Path, out_rate: u32) -> std::io::Result<Self> {
         let mut info = parse_dsd_header(path)?;
         let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, m.to_string());
-        if info.channels != 2 { return Err(bad("CRIBA: solo DSD estereo")); }
+        if info.channels != 2 {
+            return Err(bad("CRIBA: solo DSD estereo"));
+        }
         let ratio = info.sample_rate / 176400;
         if info.sample_rate % 176400 != 0 || ratio % 8 != 0 {
             return Err(bad("CRIBA: tasa DSD no soportada (solo familia 44.1 kHz)"));
@@ -345,11 +385,22 @@ impl DsdStream {
         info.out_sample_rate = if hi { 88200 } else { 48000 };
         let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(info.data_offset))?;
-        let block_buf = vec![0u8; if info.is_dff { 8192 } else { info.block_size * 2 }];
+        let block_buf = vec![
+            0u8;
+            if info.is_dff {
+                8192
+            } else {
+                info.block_size * 2
+            }
+        ];
         let total_samples = (info.duration_secs * info.out_sample_rate as f64) as usize * 2;
         let fade_in = info.out_sample_rate as usize * 30 / 1000;
         let fade_out = info.out_sample_rate as usize * 50 / 1000;
-        let proto = if hi { Criba::new_hi(info.sample_rate, info.msb_first) } else { Criba::new(info.sample_rate, info.msb_first) };
+        let proto = if hi {
+            Criba::new_hi(info.sample_rate, info.msb_first)
+        } else {
+            Criba::new(info.sample_rate, info.msb_first)
+        };
         // DSF: forzar lectura del primer bloque (nada de ceros iniciales)
         let block_pos = if info.is_dff { 0 } else { info.block_size };
         Ok(Self {
@@ -357,9 +408,18 @@ impl DsdStream {
             criba_r: proto.clone(),
             proto,
             bytes_left: info.sample_count / 8,
-            file, info, block_buf, block_len: 0, block_pos,
-            pending: VecDeque::new(), finished: false,
-            samples_played: 0, total_samples, fade_in, fade_out, seek_fade: 0,
+            file,
+            info,
+            block_buf,
+            block_len: 0,
+            block_pos,
+            pending: VecDeque::new(),
+            finished: false,
+            samples_played: 0,
+            total_samples,
+            fade_in,
+            fade_out,
+            seek_fade: 0,
         })
     }
 
@@ -371,30 +431,53 @@ impl DsdStream {
                 Ok(k) => n += k,
             }
         }
-        if n == 0 { self.finished = true; return false; }
-        self.block_len = n; self.block_pos = 0;
+        if n == 0 {
+            self.finished = true;
+            return false;
+        }
+        self.block_len = n;
+        self.block_pos = 0;
         true
     }
 
     /// Alimenta bytes a CRIBA hasta producir un par estereo.
     fn fill_one_pair(&mut self) -> bool {
         loop {
-            if self.bytes_left == 0 { self.finished = true; return false; }
+            if self.bytes_left == 0 {
+                self.finished = true;
+                return false;
+            }
             let (b_l, b_r) = if self.info.is_dff {
                 if self.block_pos + 1 >= self.block_len {
-                    if !self.read_block() { return false; }
-                    if self.block_len < 2 { self.finished = true; return false; }
+                    if !self.read_block() {
+                        return false;
+                    }
+                    if self.block_len < 2 {
+                        self.finished = true;
+                        return false;
+                    }
                 }
-                let pair = (self.block_buf[self.block_pos], self.block_buf[self.block_pos + 1]);
+                let pair = (
+                    self.block_buf[self.block_pos],
+                    self.block_buf[self.block_pos + 1],
+                );
                 self.block_pos += 2;
                 pair
             } else {
                 let bs = self.info.block_size;
                 if self.block_pos >= bs {
-                    if !self.read_block() { return false; }
+                    if !self.read_block() {
+                        return false;
+                    }
                 }
-                if self.block_pos + bs >= self.block_len { self.finished = true; return false; }
-                let pair = (self.block_buf[self.block_pos], self.block_buf[self.block_pos + bs]);
+                if self.block_pos + bs >= self.block_len {
+                    self.finished = true;
+                    return false;
+                }
+                let pair = (
+                    self.block_buf[self.block_pos],
+                    self.block_buf[self.block_pos + bs],
+                );
                 self.block_pos += 1;
                 pair
             };
@@ -413,7 +496,9 @@ impl DsdStream {
 impl Iterator for DsdStream {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
-        if self.pending.is_empty() && !self.finished { self.fill_one_pair(); }
+        if self.pending.is_empty() && !self.finished {
+            self.fill_one_pair();
+        }
         let v = self.pending.pop_front()?;
         let mut gain = 1.0f32;
         if self.seek_fade > 0 {
@@ -424,7 +509,9 @@ impl Iterator for DsdStream {
             gain = self.samples_played as f32 / self.fade_in as f32;
         } else if self.total_samples > 0 {
             let remaining = self.total_samples.saturating_sub(self.samples_played);
-            if remaining < self.fade_out { gain = remaining as f32 / self.fade_out as f32; }
+            if remaining < self.fade_out {
+                gain = remaining as f32 / self.fade_out as f32;
+            }
         }
         self.samples_played += 1;
         Some(v * gain)
@@ -433,7 +520,9 @@ impl Iterator for DsdStream {
 
 impl DsdStream {
     /// Tasa del PCM que entrega CRIBA; siempre estéreo.
-    pub fn sample_rate(&self) -> u32 { self.info.out_sample_rate as u32 }
+    pub fn sample_rate(&self) -> u32 {
+        self.info.out_sample_rate as u32
+    }
 
     pub fn total_duration(&self) -> std::time::Duration {
         std::time::Duration::from_secs_f64(self.info.duration_secs)
@@ -463,7 +552,8 @@ impl DsdStream {
         self.criba_r = self.proto.clone();
         self.pending.clear();
         self.finished = false;
-        self.samples_played = ((secs * self.info.out_sample_rate as f64) as usize * 2).max(self.fade_in);
+        self.samples_played =
+            ((secs * self.info.out_sample_rate as f64) as usize * 2).max(self.fade_in);
         self.seek_fade = self.info.out_sample_rate * 10 / 1000;
         Ok(())
     }

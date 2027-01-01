@@ -16,8 +16,7 @@ use alsa::{Direction, ValueOr};
 
 use crate::alsa_sink::{
     BUFFER, CLOSE_WAIT_LIMIT, PERIOD, Stage, alsa_format, closer, drain_pcm, failed, flush_pcm,
-    not_open, pending_pcm,
-    release, sample_bytes, sample_format, write_frames,
+    not_open, pending_pcm, release, sample_bytes, sample_format, write_frames,
 };
 use crate::hal::{
     Attempt, DevicePath, PcmSink, Prepared, ServerEvidence, SinkError, SinkErrorKind, Target,
@@ -296,7 +295,13 @@ impl PcmSink for ServerSink {
         if !block_matches(block, open.format) || bytes.len() % frame != 0 {
             return Err(SinkError::new(SinkErrorKind::PackFailed));
         }
-        write_frames(&open.pcm, open.format, open.channels, &bytes, &mut self.xruns)
+        write_frames(
+            &open.pcm,
+            open.format,
+            open.channels,
+            &bytes,
+            &mut self.xruns,
+        )
     }
 
     /// Mide el dispositivo que está corriendo en la tarjeta elegida.
@@ -422,9 +427,16 @@ mod tests {
         let sub = root.join("Q1/pcm0p/sub0");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(sub.join("status"), status).unwrap();
-        std::fs::write(sub.join("hw_params"), "format: S32_LE\nrate: 48000 (48000/1)\n").unwrap();
-        std::fs::write(root.join("Q1/stream0"), "  Momentary freq = 47999 Hz (0x5.ffff)\n")
-            .unwrap();
+        std::fs::write(
+            sub.join("hw_params"),
+            "format: S32_LE\nrate: 48000 (48000/1)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Q1/stream0"),
+            "  Momentary freq = 47999 Hz (0x5.ffff)\n",
+        )
+        .unwrap();
         root
     }
 
@@ -443,9 +455,18 @@ mod tests {
     #[test]
     fn evidence_without_rate_or_format_is_unreadable() {
         let s32 = Some(SampleFormat::S32Le);
-        assert_eq!(server_evidence(None, s32, 44_100), ServerEvidence::Unreadable);
-        assert_eq!(server_evidence(Some(0), s32, 44_100), ServerEvidence::Unreadable);
-        assert_eq!(server_evidence(Some(44_100), None, 44_100), ServerEvidence::Unreadable);
+        assert_eq!(
+            server_evidence(None, s32, 44_100),
+            ServerEvidence::Unreadable
+        );
+        assert_eq!(
+            server_evidence(Some(0), s32, 44_100),
+            ServerEvidence::Unreadable
+        );
+        assert_eq!(
+            server_evidence(Some(44_100), None, 44_100),
+            ServerEvidence::Unreadable
+        );
     }
 
     #[test]
@@ -461,7 +482,10 @@ mod tests {
     fn only_server_targets_are_accepted() {
         let mut sink = null();
         let exclusive = attempt(Target::Exclusive(DevicePath(Q1.into())));
-        assert_eq!(sink.prepare(&exclusive).unwrap_err().kind, SinkErrorKind::OpenFailed);
+        assert_eq!(
+            sink.prepare(&exclusive).unwrap_err().kind,
+            SinkErrorKind::OpenFailed
+        );
         assert!(sink.prepare(&attempt(Target::Server)).is_ok());
     }
 
@@ -506,7 +530,9 @@ mod tests {
 
     #[test]
     fn a_node_that_cannot_be_named_is_an_error() {
-        let bad = ["", "a\0b", "a,b", "a'b", "a\"b", "a\\b", "a=b", "a b", " ab", "a\nb"];
+        let bad = [
+            "", "a\0b", "a,b", "a'b", "a\"b", "a\\b", "a=b", "a b", " ab", "a\nb",
+        ];
         for node in bad {
             let node_name = Some(node.to_string());
             let mut sink = ServerSink::new(DevicePath(Q1.into()), node_name).with_pcm("null");

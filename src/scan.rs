@@ -1,6 +1,6 @@
+use crate::TrackEntry;
 use crate::db::TrackDatabase;
 use crate::utils::meta_to_track_entry;
-use crate::TrackEntry;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -34,12 +34,22 @@ pub fn start_scan(
             Ok(p) => p,
             Err(e) => {
                 eprintln!("Error scanning folder: {e}");
-                let summary = ScanSummary { failed: true, ..Default::default() };
+                let summary = ScanSummary {
+                    failed: true,
+                    ..Default::default()
+                };
                 let _ = tx.try_send(ScanMsg::Done(summary));
                 return;
             }
         };
         let found = paths.len();
+
+        paths.par_iter().for_each(|path| {
+            if existing.contains(&*path.to_string_lossy()) {
+                store_year(&db, path);
+                store_album(&db, path);
+            }
+        });
 
         let new_paths: Vec<_> = paths
             .into_iter()
@@ -52,6 +62,7 @@ pub fn start_scan(
             if let Ok(Some(meta)) = db.get_track_meta(path) {
                 // Indexado antes de guardar el año: se completa al reescanear.
                 store_year(&db, path);
+                store_album(&db, path);
                 let _ = tx.try_send(ScanMsg::Track(meta_to_track_entry(&meta)));
                 return;
             }
@@ -64,6 +75,7 @@ pub fn start_scan(
                     }
                     // Antes de enviar el tema, para que ya se pueda mostrar.
                     store_year(&db, path);
+                    store_album(&db, path);
                     if let Some(bytes) = cover_art {
                         if let Err(e) = db.put_cover(path, &bytes) {
                             eprintln!("Failed to cache cover art: {e}");
@@ -77,7 +89,11 @@ pub fn start_scan(
             }
         });
 
-        let summary = ScanSummary { found, skipped, failed: false };
+        let summary = ScanSummary {
+            found,
+            skipped,
+            failed: false,
+        };
         let _ = tx.try_send(ScanMsg::Done(summary));
     });
 }
@@ -95,5 +111,19 @@ fn store_year(db: &TrackDatabase, path: &std::path::Path) {
         }
         // Sin anotar: se reintenta en el próximo escaneo.
         Err(e) => eprintln!("Failed to read year for {}: {e}", path.display()),
+    }
+}
+
+fn store_album(db: &TrackDatabase, path: &std::path::Path) {
+    if matches!(db.get_album(path), Ok(Some(_))) {
+        return;
+    }
+    match crate::audio::read_album(path) {
+        Ok(album) => {
+            if let Err(e) = db.put_album(path, album.as_deref().unwrap_or_default()) {
+                eprintln!("Failed to cache track album: {e}");
+            }
+        }
+        Err(e) => eprintln!("Failed to read album for {}: {e}", path.display()),
     }
 }

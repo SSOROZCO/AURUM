@@ -123,7 +123,12 @@ pub fn pick_pcm_format(available: &[SampleFormat], bits: u32) -> Option<SampleFo
             SampleFormat::S32Be,
         ]
     } else if bits <= 24 {
-        &[SampleFormat::S24_3Le, SampleFormat::S24Le, SampleFormat::S32Le, SampleFormat::S32Be]
+        &[
+            SampleFormat::S24_3Le,
+            SampleFormat::S24Le,
+            SampleFormat::S32Le,
+            SampleFormat::S32Be,
+        ]
     } else if bits <= 32 {
         &[SampleFormat::S32Le, SampleFormat::S32Be]
     } else {
@@ -190,7 +195,10 @@ impl Rates {
         for item in raw.split(',') {
             if let Some((low, high)) = item.split_once('-') {
                 let low = low.trim().parse::<u32>().ok();
-                let high = high.split_whitespace().next().and_then(|h| h.parse::<u32>().ok());
+                let high = high
+                    .split_whitespace()
+                    .next()
+                    .and_then(|h| h.parse::<u32>().ok());
                 if let (Some(low), Some(high)) = (low, high) {
                     if low > 0 && low <= high {
                         range = Some((low, high));
@@ -207,11 +215,17 @@ impl Rates {
 
     pub fn contains(&self, rate: u32) -> bool {
         self.discrete.contains(&rate)
-            || self.range.is_some_and(|(low, high)| (low..=high).contains(&rate))
+            || self
+                .range
+                .is_some_and(|(low, high)| (low..=high).contains(&rate))
     }
 
     pub fn max(&self) -> Option<u32> {
-        self.discrete.iter().copied().chain(self.range.map(|(_, high)| high)).max()
+        self.discrete
+            .iter()
+            .copied()
+            .chain(self.range.map(|(_, high)| high))
+            .max()
     }
 
     pub fn is_continuous(&self) -> bool {
@@ -221,7 +235,12 @@ impl Rates {
     pub fn candidates(&self) -> Vec<u32> {
         let mut v = self.discrete.clone();
         if let Some((low, high)) = self.range {
-            v.extend(CANONICAL_RATES.iter().copied().filter(|r| (low..=high).contains(r)));
+            v.extend(
+                CANONICAL_RATES
+                    .iter()
+                    .copied()
+                    .filter(|r| (low..=high).contains(r)),
+            );
         }
         v.sort_unstable();
         v.dedup();
@@ -284,10 +303,11 @@ impl Device {
 
     /// Tasa DSD nativa soportada (DSD64 = 2_822_400), si la hay.
     pub fn supports_dsd_rate(&self, dsd_rate: u32) -> bool {
-        self.playback_altsets().any(|a| match a.format.dsd_divisor() {
-            Some(div) if div > 0 && dsd_rate % div == 0 => a.rates.contains(dsd_rate / div),
-            _ => false,
-        })
+        self.playback_altsets()
+            .any(|a| match a.format.dsd_divisor() {
+                Some(div) if div > 0 && dsd_rate % div == 0 => a.rates.contains(dsd_rate / div),
+                _ => false,
+            })
     }
 
     /// Hay descriptores de stream. No dice si está ocupado: eso es
@@ -401,11 +421,19 @@ pub fn parse_cards(text: &str) -> Vec<Card> {
 
         pending = None;
         let trimmed = line.trim_start();
-        let Some(open) = trimmed.find('[') else { continue };
-        let Some(close_rel) = trimmed[open..].find(']') else { continue };
+        let Some(open) = trimmed.find('[') else {
+            continue;
+        };
+        let Some(close_rel) = trimmed[open..].find(']') else {
+            continue;
+        };
         let close = open + close_rel;
-        let Some(colon_rel) = trimmed[close..].find(':') else { continue };
-        let Ok(index) = trimmed[..open].trim().parse::<u32>() else { continue };
+        let Some(colon_rel) = trimmed[close..].find(':') else {
+            continue;
+        };
+        let Ok(index) = trimmed[..open].trim().parse::<u32>() else {
+            continue;
+        };
 
         let id = trimmed[open + 1..close].trim().to_string();
         if id.is_empty() {
@@ -451,7 +479,11 @@ pub fn parse_stream(card: u32, device: u32, text: &str) -> Device {
             if let Some(done) = current.take() {
                 altsets.push(done);
             }
-            let index = rest.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let index = rest
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
             current = Some(Altset {
                 index,
                 playback,
@@ -461,7 +493,9 @@ pub fn parse_stream(card: u32, device: u32, text: &str) -> Device {
             });
             continue;
         }
-        let Some(alt) = current.as_mut() else { continue };
+        let Some(alt) = current.as_mut() else {
+            continue;
+        };
         if let Some(rest) = trimmed.strip_prefix("Format:") {
             alt.format = SampleFormat::parse(rest);
         } else if let Some(rest) = trimmed.strip_prefix("Channels:") {
@@ -474,7 +508,11 @@ pub fn parse_stream(card: u32, device: u32, text: &str) -> Device {
         altsets.push(done);
     }
 
-    Device { card, device, altsets }
+    Device {
+        card,
+        device,
+        altsets,
+    }
 }
 
 pub fn parse_hw_params(text: &str) -> Option<Negotiated> {
@@ -506,7 +544,13 @@ pub fn parse_hw_params(text: &str) -> Option<Negotiated> {
     if rate == 0 {
         return None;
     }
-    Some(Negotiated { format, rate, channels, period_size, buffer_size })
+    Some(Negotiated {
+        format,
+        rate,
+        channels,
+        period_size,
+        buffer_size,
+    })
 }
 
 /// Lo que el `hw_params` de un dispositivo informa. `None`: no está.
@@ -535,7 +579,9 @@ pub fn parse_device_hw_params(text: &str) -> DeviceParams {
 /// `stream0`. Es la prueba de nivel 3: lo que el DAC efectivamente recibe.
 pub fn parse_momentary_freq(text: &str) -> Option<f64> {
     for line in text.lines() {
-        let Some(idx) = line.find("Momentary freq") else { continue };
+        let Some(idx) = line.find("Momentary freq") else {
+            continue;
+        };
         let tail = &line[idx..];
         let Some(eq) = tail.find('=') else { continue };
         let after = tail[eq + 1..].trim_start();
@@ -556,11 +602,17 @@ pub fn scan(root: &Path) -> Vec<Card> {
     let mut cards = parse_cards(&cards_text);
     for card in cards.iter_mut() {
         let dir = root.join(format!("card{}", card.index));
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            let Some(rest) = name.strip_prefix("stream") else { continue };
-            let Ok(device) = rest.parse::<u32>() else { continue };
+            let Some(rest) = name.strip_prefix("stream") else {
+                continue;
+            };
+            let Ok(device) = rest.parse::<u32>() else {
+                continue;
+            };
             if let Some(text) = read_to_string(&entry.path()) {
                 card.devices.push(parse_stream(card.index, device, &text));
             }
@@ -700,7 +752,10 @@ buffer_size: 16384
         let dev = parse_stream(1, 0, STREAM0);
         assert_eq!(dev.altsets.len(), 4);
         assert_eq!(dev.playback_altsets().count(), 3);
-        assert_eq!(dev.formats(), vec![SampleFormat::S32Le, SampleFormat::DsdU32Be]);
+        assert_eq!(
+            dev.formats(),
+            vec![SampleFormat::S32Le, SampleFormat::DsdU32Be]
+        );
         let capture: Vec<&Altset> = dev.altsets.iter().filter(|a| !a.playback).collect();
         assert_eq!(capture.len(), 1);
         assert_eq!(capture[0].format, SampleFormat::S16Le);
@@ -711,7 +766,10 @@ buffer_size: 16384
     fn parses_altsets_and_formats() {
         let dev = parse_stream(1, 0, STREAM0);
         assert!(dev.has_native_dsd());
-        assert_eq!(dev.rates_for(SampleFormat::DsdU32Be).last().copied(), Some(384_000));
+        assert_eq!(
+            dev.rates_for(SampleFormat::DsdU32Be).last().copied(),
+            Some(384_000)
+        );
     }
 
     #[test]
@@ -744,7 +802,11 @@ buffer_size: 16384
         let only_s32 = [SampleFormat::S32Le];
         assert_eq!(pick_pcm_format(&only_s32, 24), Some(SampleFormat::S32Le));
         assert_eq!(pick_pcm_format(&only_s32, 16), Some(SampleFormat::S32Le));
-        let rich = [SampleFormat::S16Le, SampleFormat::S24_3Le, SampleFormat::S32Le];
+        let rich = [
+            SampleFormat::S16Le,
+            SampleFormat::S24_3Le,
+            SampleFormat::S32Le,
+        ];
         assert_eq!(pick_pcm_format(&rich, 16), Some(SampleFormat::S16Le));
         assert_eq!(pick_pcm_format(&rich, 24), Some(SampleFormat::S24_3Le));
         assert_eq!(pick_pcm_format(&rich, 32), Some(SampleFormat::S32Le));
@@ -760,7 +822,10 @@ buffer_size: 16384
         assert_eq!(neg.period_size, 4096);
         assert_eq!(neg.buffer_size, 16_384);
 
-        assert_eq!(parse_momentary_freq("Momentary freq = 44098 Hz (0x5.6230)"), Some(44_098.0));
+        assert_eq!(
+            parse_momentary_freq("Momentary freq = 44098 Hz (0x5.6230)"),
+            Some(44_098.0)
+        );
         assert_eq!(
             parse_momentary_freq("    Momentary freq = 176400 Hz (0x16.0a)"),
             Some(176_400.0)
@@ -770,9 +835,18 @@ buffer_size: 16384
     #[test]
     fn parses_status() {
         assert_eq!(parse_status("closed\n"), Status::Closed);
-        assert_eq!(parse_status("state: RUNNING\n"), Status::Open(OpenState::Running));
-        assert_eq!(parse_status("state: SETUP\n"), Status::Open(OpenState::Setup));
-        assert_eq!(parse_status("raro"), Status::Open(OpenState::Unknown("raro".to_string())));
+        assert_eq!(
+            parse_status("state: RUNNING\n"),
+            Status::Open(OpenState::Running)
+        );
+        assert_eq!(
+            parse_status("state: SETUP\n"),
+            Status::Open(OpenState::Setup)
+        );
+        assert_eq!(
+            parse_status("raro"),
+            Status::Open(OpenState::Unknown("raro".to_string()))
+        );
     }
 
     #[test]
@@ -793,7 +867,11 @@ buffer_size: 16384
 
     #[test]
     fn format_names_roundtrip() {
-        for f in [SampleFormat::S16Le, SampleFormat::DsdU32Be, SampleFormat::Special] {
+        for f in [
+            SampleFormat::S16Le,
+            SampleFormat::DsdU32Be,
+            SampleFormat::Special,
+        ] {
             assert_eq!(SampleFormat::parse(f.as_str()), f);
         }
         assert_eq!(SampleFormat::parse("nonsense"), SampleFormat::Unknown);
@@ -811,7 +889,11 @@ buffer_size: 16384
             channels: 2,
             rates,
         };
-        Device { card: 1, device: 0, altsets: vec![altset] }
+        Device {
+            card: 1,
+            device: 0,
+            altsets: vec![altset],
+        }
     }
 
     #[test]
@@ -860,7 +942,13 @@ buffer_size: 16384
     #[test]
     fn bits_per_format() {
         use SampleFormat::*;
-        for (format, bits) in [(S16Le, 16), (S24_3Le, 24), (S24Le, 24), (S32Le, 32), (S32Be, 32)] {
+        for (format, bits) in [
+            (S16Le, 16),
+            (S24_3Le, 24),
+            (S24Le, 24),
+            (S32Le, 32),
+            (S32Be, 32),
+        ] {
             assert_eq!(format.bits(), Some(bits), "{format:?}");
         }
         for format in [DsdU8, DsdU16Le, DsdU16Be, DsdU32Le, DsdU32Be, Unknown] {
@@ -874,8 +962,14 @@ buffer_size: 16384
         assert_eq!(pick_pcm_format(&[S16Le], 32), None);
         assert_eq!(pick_pcm_format_lossy(&[S16Le], 32), Some(S16Le));
         assert_eq!(pick_pcm_format_lossy(&[], 24), None);
-        assert_eq!(pick_pcm_format_lossy(&[DsdU32Be, Special, Unknown], 24), None);
-        assert_eq!(pick_pcm_format_lossy(&[DsdU32Be, S32Be, S32Le], 24), Some(S32Le));
+        assert_eq!(
+            pick_pcm_format_lossy(&[DsdU32Be, Special, Unknown], 24),
+            None
+        );
+        assert_eq!(
+            pick_pcm_format_lossy(&[DsdU32Be, S32Be, S32Le], 24),
+            Some(S32Le)
+        );
     }
 
     #[test]
@@ -907,7 +1001,15 @@ buffer_size: 16384
         let closed = parse_status("closed\n");
         assert!(closed.is_free() && !closed.is_held());
         assert!(!closed.is_flowing() && !closed.is_dead());
-        for word in ["RUNNING", "PAUSED", "PREPARED", "SETUP", "DRAINING", "XRUN", "SUSPENDED"] {
+        for word in [
+            "RUNNING",
+            "PAUSED",
+            "PREPARED",
+            "SETUP",
+            "DRAINING",
+            "XRUN",
+            "SUSPENDED",
+        ] {
             let s = parse_status(word);
             assert!(s.is_held() && !s.is_free() && !s.is_dead(), "{word}");
             assert_eq!(s.is_flowing(), word == "RUNNING", "{word}");
@@ -946,7 +1048,9 @@ buffer_size: 16384
 
     #[test]
     fn parses_device_hw_params_and_closed() {
-        let p = parse_device_hw_params("access: MMAP_INTERLEAVED\nformat: S32_LE\nrate: 48000 (48000/1)\n");
+        let p = parse_device_hw_params(
+            "access: MMAP_INTERLEAVED\nformat: S32_LE\nrate: 48000 (48000/1)\n",
+        );
         assert_eq!(p.rate, Some(48_000));
         assert_eq!(p.format, Some(SampleFormat::S32Le));
         assert_eq!(parse_device_hw_params("closed\n"), DeviceParams::default());

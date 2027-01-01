@@ -31,7 +31,8 @@ fn downscale_cover(bytes: &[u8]) -> Vec<u8> {
         return bytes.to_vec();
     };
     // thumbnail() preserves aspect ratio, fitting within the box.
-    let thumb = image::DynamicImage::ImageRgb8(img.thumbnail(COVER_MAX_DIM, COVER_MAX_DIM).to_rgb8());
+    let thumb =
+        image::DynamicImage::ImageRgb8(img.thumbnail(COVER_MAX_DIM, COVER_MAX_DIM).to_rgb8());
     let mut out = std::io::Cursor::new(Vec::new());
     match thumb.write_to(&mut out, image::ImageFormat::Jpeg) {
         Ok(()) => out.into_inner(),
@@ -55,7 +56,8 @@ fn resample_envelopes(fine_rms: &[f32], fine_max: &[f32], target: usize) -> (Vec
         let start = i * n / target;
         let end = ((i + 1) * n / target).max(start + 1).min(n);
         let group = &fine_rms[start..end];
-        let mean_sq = group.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / group.len() as f64;
+        let mean_sq =
+            group.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / group.len() as f64;
         rms.push(mean_sq.sqrt() as f32);
         max.push(fine_max[start..end].iter().cloned().fold(0.0f32, f32::max));
     }
@@ -130,7 +132,10 @@ pub fn collect_audio_files(folder: &Path) -> Result<(Vec<PathBuf>, usize)> {
 
         if let Some(ext) = path.extension() {
             let ext_str = ext.to_string_lossy().to_lowercase();
-            if matches!(ext_str.as_str(), "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "dsf" | "dff") {
+            if matches!(
+                ext_str.as_str(),
+                "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "dsf" | "dff"
+            ) {
                 paths.push(path);
             }
         }
@@ -194,7 +199,11 @@ fn collect_dates(rev: &MetadataRevision, found: &mut Vec<(u8, String)>) {
 /// Año del álbum según las etiquetas. No decodifica audio. Ok(None) es "no
 /// tiene año"; Err, que no se pudo leer y conviene volver a intentar.
 pub fn read_year(path: &Path) -> Result<Option<u16>> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     if ext == "dsf" || ext == "dff" {
         return read_dsd_year(path);
     }
@@ -211,11 +220,53 @@ pub fn read_year(path: &Path) -> Result<Option<u16>> {
     Ok(pick_year(&mut found))
 }
 
+fn collect_album(rev: &MetadataRevision, found: &mut String) {
+    for tag in rev.tags() {
+        if tag.std_key == Some(StandardTagKey::Album) && found.is_empty() {
+            *found = tag.value.to_string();
+        }
+    }
+}
+
+pub fn read_album(path: &Path) -> Result<Option<String>> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if ext == "dsf" || ext == "dff" {
+        return read_dsd_album(path);
+    }
+    let mut probed = open_probe(path)?;
+    let mut found = String::new();
+    if let Some(md) = probed.metadata.get() {
+        if let Some(rev) = md.current() {
+            collect_album(rev, &mut found);
+        }
+    }
+    if let Some(rev) = probed.format.metadata().current() {
+        collect_album(rev, &mut found);
+    }
+    let found = found.trim().trim_matches(char::from(0)).trim().to_string();
+    Ok(match found.is_empty() {
+        true => None,
+        false => Some(found),
+    })
+}
+
 // Un ID3 con tapas grandes rara vez pasa de unos pocos MB.
 const ID3_MAX_BYTES: usize = 32 * 1024 * 1024;
 
-/// DSD: solo se busca el año dentro del bloque ID3. Symphonia no abre DSF/DFF.
 fn read_dsd_year(path: &Path) -> Result<Option<u16>> {
+    Ok(read_dsd_id3(path)?.and_then(|(v, fl, tag)| id3_year(v, fl, &tag)))
+}
+
+fn read_dsd_album(path: &Path) -> Result<Option<String>> {
+    Ok(read_dsd_id3(path)?.and_then(|(v, fl, tag)| id3_album(v, fl, &tag)))
+}
+
+/// DSD: solo se busca el año dentro del bloque ID3. Symphonia no abre DSF/DFF.
+fn read_dsd_id3(path: &Path) -> Result<Option<(u8, u8, Vec<u8>)>> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
@@ -240,13 +291,18 @@ fn read_dsd_year(path: &Path) -> Result<Option<u16>> {
             }
             let size = u64::from_be_bytes(chunk[4..12].try_into()?);
             // Los bloques se alinean a número par.
-            pos = pos.saturating_add(12).saturating_add(size).saturating_add(size % 2);
+            pos = pos
+                .saturating_add(12)
+                .saturating_add(size)
+                .saturating_add(size % 2);
         }
         found
     } else {
         None
     };
-    let Some(offset) = offset else { return Ok(None) };
+    let Some(offset) = offset else {
+        return Ok(None);
+    };
 
     file.seek(SeekFrom::Start(offset))?;
     let mut tag = Vec::new();
@@ -256,7 +312,7 @@ fn read_dsd_year(path: &Path) -> Result<Option<u16>> {
     }
     let size = synchsafe(&header[6..10]).min(ID3_MAX_BYTES);
     file.take(size as u64).read_to_end(&mut tag)?;
-    Ok(id3_year(header[3], header[5], &tag))
+    Ok(Some((header[3], header[5], tag)))
 }
 
 /// Entero de ID3v2 con 7 bits útiles por byte.
@@ -280,19 +336,32 @@ fn resync(data: &[u8]) -> Vec<u8> {
 }
 
 /// Recorre los cuadros de un ID3v2.2, 2.3 o 2.4 y elige el año.
-fn id3_year(version: u8, flags: u8, tag: &[u8]) -> Option<u16> {
+fn id3_frames(version: u8, flags: u8, tag: &[u8]) -> Vec<(Vec<u8>, String)> {
     if !(2..=4).contains(&version) {
-        return None;
+        return Vec::new();
     }
     let unsync = flags & 0x80 != 0;
     // Hasta 2.3 afecta al bloque entero; en 2.4, a cada cuadro.
-    let whole = if unsync && version < 4 { resync(tag) } else { tag.to_vec() };
+    let whole = if unsync && version < 4 {
+        resync(tag)
+    } else {
+        tag.to_vec()
+    };
     let mut data = whole.as_slice();
     // Encabezado extendido: se saltea.
     if version > 2 && flags & 0x40 != 0 {
-        let size = data.get(..4)?;
-        let skip = if version == 4 { synchsafe(size) } else { plain(size) + 4 };
-        data = data.get(skip..)?;
+        let Some(size) = data.get(..4) else {
+            return Vec::new();
+        };
+        let skip = if version == 4 {
+            synchsafe(size)
+        } else {
+            plain(size) + 4
+        };
+        let Some(rest) = data.get(skip..) else {
+            return Vec::new();
+        };
+        data = rest;
     }
 
     let (id_len, header_len) = if version == 2 { (3, 6) } else { (4, 10) };
@@ -305,15 +374,11 @@ fn id3_year(version: u8, flags: u8, tag: &[u8]) -> Option<u16> {
             _ => synchsafe(&data[4..8]),
         };
         let format_flags = if version == 2 { 0 } else { data[9] };
-        let Some(body) = data.get(header_len..header_len.saturating_add(size)) else { break };
+        let Some(body) = data.get(header_len..header_len.saturating_add(size)) else {
+            break;
+        };
         data = &data[header_len + size..];
 
-        let rank = match id {
-            b"TDOR" | b"TORY" | b"TOR" => 0,
-            b"TDRL" => 1,
-            b"TDRC" | b"TYER" | b"TYE" => 2,
-            _ => continue,
-        };
         let mut body = body.to_vec();
         if version == 4 {
             if unsync || format_flags & 0x02 != 0 {
@@ -325,10 +390,34 @@ fn id3_year(version: u8, flags: u8, tag: &[u8]) -> Option<u16> {
             }
         }
         if let Some(text) = id3_text(&body) {
-            found.push((rank, text));
+            found.push((id.to_vec(), text));
         }
     }
+    found
+}
+
+fn id3_year(version: u8, flags: u8, tag: &[u8]) -> Option<u16> {
+    let mut found: Vec<(u8, String)> = id3_frames(version, flags, tag)
+        .into_iter()
+        .filter_map(|(id, text)| {
+            let rank = match id.as_slice() {
+                b"TDOR" | b"TORY" | b"TOR" => 0,
+                b"TDRL" => 1,
+                b"TDRC" | b"TYER" | b"TYE" => 2,
+                _ => return None,
+            };
+            Some((rank, text))
+        })
+        .collect();
     pick_year(&mut found)
+}
+
+fn id3_album(version: u8, flags: u8, tag: &[u8]) -> Option<String> {
+    id3_frames(version, flags, tag)
+        .into_iter()
+        .find(|(id, _)| id.as_slice() == b"TALB" || id.as_slice() == b"TAL")
+        .map(|(_, text)| text.trim().trim_matches(char::from(0)).trim().to_string())
+        .filter(|t| t.is_empty() == false)
 }
 
 /// Texto de un cuadro: un byte de codificación y el contenido.
@@ -339,7 +428,11 @@ fn id3_text(body: &[u8]) -> Option<String> {
             .chunks_exact(2)
             .map(|c| {
                 let pair = [c[0], c[1]];
-                if little { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) }
+                if little {
+                    u16::from_le_bytes(pair)
+                } else {
+                    u16::from_be_bytes(pair)
+                }
             })
             .collect();
         String::from_utf16_lossy(&units)
@@ -371,18 +464,35 @@ pub fn read_metadata(path: &Path) -> Result<(TrackMeta, Option<Vec<u8>>)> {
     // AURUM DSD: symphonia no entiende DSF/DFF. No pasar por open_probe.
     // Duración del header DSF, título del nombre de archivo, artista de la carpeta.
     {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
         if ext == "dsf" || ext == "dff" {
-            let info = crate::dsd::parse_dsd_header(path).map_err(|e| anyhow::anyhow!("DSF header: {e}"))?;
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Unknown").to_string();
+            let info = crate::dsd::parse_dsd_header(path)
+                .map_err(|e| anyhow::anyhow!("DSF header: {e}"))?;
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Unknown")
+                .to_string();
             // Quitar prefijos tipo "A1 ", "01 - ", "01. "
             let mut title = stem.clone();
             // Quitar prefijo "A1 ", "B2 ", "01 ", "01-"
             let parts: Vec<&str> = title.splitn(2, ' ').collect();
             if parts.len() == 2 {
                 let pre = parts[0];
-                let is_prefix = (pre.len() <= 3 && pre.chars().all(|c| c.is_ascii_alphanumeric())) || pre.ends_with('-') || pre.ends_with('.');
-                if is_prefix && (pre.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)) {
+                let is_prefix = (pre.len() <= 3 && pre.chars().all(|c| c.is_ascii_alphanumeric()))
+                    || pre.ends_with('-')
+                    || pre.ends_with('.');
+                if is_prefix
+                    && (pre
+                        .chars()
+                        .next()
+                        .map(|c| c.is_ascii_alphanumeric())
+                        .unwrap_or(false))
+                {
                     // Solo si el prefijo parece número/cara: "A1", "01", "01-"
                     if pre.chars().any(|c| c.is_ascii_digit()) {
                         title = parts[1].to_string();
@@ -391,7 +501,11 @@ pub fn read_metadata(path: &Path) -> Result<(TrackMeta, Option<Vec<u8>>)> {
             }
             // Artista de la carpeta: "【entity-Duran Duran¦canonical_name=Duran Duran】 - Seven..." -> "【entity-Duran Duran¦canonical_name=Duran Duran】"
             let mut artist = "Unknown Artist".to_string();
-            if let Some(parent) = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()) {
+            if let Some(parent) = path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+            {
                 if let Some((a, _)) = parent.split_once(" - ") {
                     artist = a.trim().to_string();
                 } else {
@@ -401,7 +515,16 @@ pub fn read_metadata(path: &Path) -> Result<(TrackMeta, Option<Vec<u8>>)> {
             // Tapa: buscar imagen en la carpeta del DSF, como Tauon/Baie
             let mut cover_art: Option<Vec<u8>> = None;
             if let Some(dir) = path.parent() {
-                let prefs = ["cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png", "album.jpg"];
+                let prefs = [
+                    "cover.jpg",
+                    "cover.jpeg",
+                    "cover.png",
+                    "folder.jpg",
+                    "folder.png",
+                    "front.jpg",
+                    "front.png",
+                    "album.jpg",
+                ];
                 for name in prefs {
                     let cand = dir.join(name);
                     if let Ok(b) = std::fs::read(&cand) {
@@ -545,10 +668,15 @@ pub fn compute_peaks(path: &Path) -> Result<(TrackPeaks, f64)> {
     // ventanitas repartidas por el archivo, sin decodificar audio, así el
     // Mac mini no paga doble trabajo y la forma es la de la canción.
     {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
         if ext == "dsf" || ext == "dff" {
             use std::io::{Read, Seek, SeekFrom};
-            let info = crate::dsd::parse_dsd_header(path).map_err(|e| anyhow::anyhow!("DSD header peaks: {e}"))?;
+            let info = crate::dsd::parse_dsd_header(path)
+                .map_err(|e| anyhow::anyhow!("DSD header peaks: {e}"))?;
             let data_bytes = info.sample_count / 8 * info.channels.max(1) as u64;
             const BINS: usize = 400;
             const WIN: u64 = 65536;
@@ -572,7 +700,11 @@ pub fn compute_peaks(path: &Path) -> Result<(TrackPeaks, f64)> {
                     worst = worst.max(dev.abs());
                     groups += 1;
                 }
-                let rms = if groups > 0 { (acc / groups as f64).sqrt() } else { 0.0 };
+                let rms = if groups > 0 {
+                    (acc / groups as f64).sqrt()
+                } else {
+                    0.0
+                };
                 // Escala a la misma altura visual que el RMS real de FLAC.
                 peaks.push((rms * 8.0).clamp(0.0, 1.0) as f32);
                 peaks_max.push((worst * 4.0).clamp(0.0, 1.0) as f32);
@@ -694,7 +826,8 @@ mod tests_recorrido {
         std::fs::create_dir_all(&locked).unwrap();
         std::fs::write(root.join("a.flac"), b"").unwrap();
         std::fs::write(locked.join("b.flac"), b"").unwrap();
-        let mode = |m| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m)).unwrap();
+        let mode =
+            |m| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m)).unwrap();
         mode(0o000);
         // Como root los permisos no se aplican y no hay nada que probar.
         let blocked = std::fs::read_dir(&locked).is_err();

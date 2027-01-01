@@ -18,7 +18,7 @@ use crate::hal::{
     Attempt, Caps, Intent, PcmSink, Policy, Prepared, RungId, ServerEvidence, SinkError,
     SinkErrorKind, Target, Written,
 };
-use crate::ladder::{ladder, dop_unconfirmed};
+use crate::ladder::{dop_unconfirmed, ladder};
 use crate::packer::{Packer, SampleBlock, SourceBlock, ramp};
 use crate::verdict::{
     DsdOutput, Facts, Failure, PathVerdict, Reason, SourceDepth, assess, assess_exhausted,
@@ -141,9 +141,7 @@ fn probe(packer: &Packer, depth: SourceDepth) -> Result<(), SinkError> {
             let shorts: Vec<i16> = ramp(16, RAMP_STEPS).iter().map(|&v| v as i16).collect();
             packer.probe(&SourceBlock::S16(&shorts))
         }
-        SourceDepth::Integer(17..=24) => {
-            packer.probe(&SourceBlock::S24In32(&ramp(24, RAMP_STEPS)))
-        }
+        SourceDepth::Integer(17..=24) => packer.probe(&SourceBlock::S24In32(&ramp(24, RAMP_STEPS))),
         SourceDepth::Integer(_) => packer.probe(&SourceBlock::S32(&ramp(32, RAMP_STEPS))),
     };
     if report.passed() {
@@ -274,7 +272,9 @@ impl Engine {
             Target::Exclusive(_) => &mut self.exclusive,
             Target::Server => &mut self.server,
         };
-        let ready = sink.flush().and_then(|()| if old.paused { sink.resume() } else { Ok(()) });
+        let ready = sink
+            .flush()
+            .and_then(|()| if old.paused { sink.resume() } else { Ok(()) });
         if let Err(cause) = ready {
             // El activo ya no está: se suelta acá, antes de que nadie vuelva a
             // preparar contra este dispositivo.
@@ -409,10 +409,16 @@ impl Engine {
         let mut block = SampleBlock::S16(&[]);
         active.packer.pack(src, &mut block)?;
         // `SampleBlock::Dsd` cuenta bytes; quien llama cuenta palabras.
-        let unit = if matches!(block, SampleBlock::Dsd(_)) { 4 } else { 1 };
+        let unit = if matches!(block, SampleBlock::Dsd(_)) {
+            4
+        } else {
+            1
+        };
         match sink.write(&block) {
             Ok(written) => {
-                let written = Written { samples: written.samples / unit };
+                let written = Written {
+                    samples: written.samples / unit,
+                };
                 active.clipped += active.packer.clipped_before(written.samples);
                 active.through_float |= matches!(src, SourceBlock::F32(_));
                 Ok(written)
@@ -566,12 +572,10 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::verdict::DsdOutput;
     use crate::hal::DopRates;
-    use crate::hal::{
-        DevicePath, FakeCaps, FakeSink, Fault, Point, RateSet, RungId, Script,
-    };
+    use crate::hal::{DevicePath, FakeCaps, FakeSink, Fault, Point, RateSet, RungId, Script};
     use crate::probe::SampleFormat;
+    use crate::verdict::DsdOutput;
     use crate::verdict::{Reason, Severity};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -654,7 +658,11 @@ mod tests {
         let held = ex.held();
         let server_caps = Caps {
             formats: Caps::uniform(
-                &[SampleFormat::S16Le, SampleFormat::S24_3Le, SampleFormat::S32Le],
+                &[
+                    SampleFormat::S16Le,
+                    SampleFormat::S24_3Le,
+                    SampleFormat::S32Le,
+                ],
                 &FakeCaps::q1(false).formats[0].rates,
             ),
             ..FakeCaps::q1(false)
@@ -666,13 +674,26 @@ mod tests {
         let flushes = [ex.flushes(), sv.flushes()];
         let wire: Arc<Mutex<Vec<u8>>> = Arc::default();
         let spy = |inner, server, log| {
-            Box::new(Spy { inner, server, log, wire: wire.clone() })
+            Box::new(Spy {
+                inner,
+                server,
+                log,
+                wire: wire.clone(),
+            })
         };
         let engine = Engine::new(
             spy(ex, false, exclusive_log.clone()),
             spy(sv, true, server_log.clone()),
         );
-        Rig { engine, exclusive_log, server_log, held, prepares, flushes, wire }
+        Rig {
+            engine,
+            exclusive_log,
+            server_log,
+            held,
+            prepares,
+            flushes,
+            wire,
+        }
     }
 
     fn intent(bits: u32) -> Intent {
@@ -726,7 +747,11 @@ mod tests {
 
     #[test]
     fn everything_else_still_falls_to_shared() {
-        for kind in [SinkErrorKind::Gone, SinkErrorKind::RateRejected, SinkErrorKind::Busy] {
+        for kind in [
+            SinkErrorKind::Gone,
+            SinkErrorKind::RateRejected,
+            SinkErrorKind::Busy,
+        ] {
             let script = Script::new().push(RungId::Exact, Point::Open, fail(kind));
             let mut r = rig(script, Script::new());
             play(&mut r, 24);
@@ -736,7 +761,8 @@ mod tests {
         // Sin opt-in `hw:` ni se intenta.
         let script = Script::new().push(RungId::Exact, Point::Open, ebusy());
         let mut r = rig(script, Script::new());
-        r.engine.play(&intent(24), &FakeCaps::q1(true), &Policy::default());
+        r.engine
+            .play(&intent(24), &FakeCaps::q1(true), &Policy::default());
         assert_eq!(rung(&r), Some(RungId::Shared));
         assert!(!r.engine.dac_busy());
     }
@@ -766,15 +792,21 @@ mod tests {
         assert!(r.engine.holds_exclusive());
         r.engine.stop();
         assert!(!r.engine.holds_exclusive());
-        r.engine.play(&intent(24), &FakeCaps::q1(true), &Policy::default());
+        r.engine
+            .play(&intent(24), &FakeCaps::q1(true), &Policy::default());
         assert!(!r.engine.holds_exclusive());
     }
 
     #[test]
     fn volume_changes_on_the_fly_are_declared() {
         let mut r = rig(Script::new(), Script::new());
-        r.engine.play(&intent(24), &FakeCaps::q1(true), &Policy::default());
-        let declared = |v: PathVerdict| v.findings().iter().any(|f| f.reason == Reason::SoftwareVolume);
+        r.engine
+            .play(&intent(24), &FakeCaps::q1(true), &Policy::default());
+        let declared = |v: PathVerdict| {
+            v.findings()
+                .iter()
+                .any(|f| f.reason == Reason::SoftwareVolume)
+        };
         r.engine.set_volume(-6.0);
         assert!(declared(r.engine.verdict()));
         r.engine.set_volume(0.0);
@@ -819,29 +851,27 @@ mod tests {
 
     #[test]
     fn counted_xrun_reaches_facts_and_paints() {
-        let script = Script::new().push(
-            RungId::Exact,
-            Point::WriteAfter,
-            fail(SinkErrorKind::Xrun),
-        );
+        let script =
+            Script::new().push(RungId::Exact, Point::WriteAfter, fail(SinkErrorKind::Xrun));
         let mut r = rig(script, Script::new());
         assert!(play(&mut r, 24).is_bit_perfect());
         r.engine.write(&SourceBlock::S24In32(&[1, 2])).unwrap();
         r.engine.write(&SourceBlock::S24In32(&[3, 4])).unwrap();
         let v = r.engine.verdict();
         assert_eq!(v.severity(), Severity::NotBitPerfect);
-        let xrun = v.findings().iter().find(|f| f.reason == Reason::Xrun).unwrap();
+        let xrun = v
+            .findings()
+            .iter()
+            .find(|f| f.reason == Reason::Xrun)
+            .unwrap();
         assert_eq!(xrun.detail.as_deref(), Some("1"));
     }
 
     #[test]
     fn exhausted_ladder_reports_every_failure() {
         let script = Script::new().push(RungId::Exact, Point::Open, fail(SinkErrorKind::Busy));
-        let server = Script::new().push(
-            RungId::Shared,
-            Point::Open,
-            fail(SinkErrorKind::OpenFailed),
-        );
+        let server =
+            Script::new().push(RungId::Shared, Point::Open, fail(SinkErrorKind::OpenFailed));
         let mut r = rig(script, server);
         let v = play(&mut r, 24);
         assert_eq!(rung(&r), None);
@@ -875,11 +905,8 @@ mod tests {
 
     #[test]
     fn device_gone_while_writing_drops_the_route() {
-        let script = Script::new().push(
-            RungId::Exact,
-            Point::WriteAfter,
-            fail(SinkErrorKind::Gone),
-        );
+        let script =
+            Script::new().push(RungId::Exact, Point::WriteAfter, fail(SinkErrorKind::Gone));
         let mut r = rig(script, Script::new());
         play(&mut r, 16);
         assert!(r.engine.write(&SourceBlock::S16(&[0, 0])).is_err());
@@ -894,7 +921,9 @@ mod tests {
         let now = Arc::new(Mutex::new(Instant::now()));
         let seen = Arc::clone(&now);
         r.engine = r.engine.with_clock(move || *seen.lock().unwrap());
-        (r, move |ms| *now.lock().unwrap() += Duration::from_millis(ms))
+        (r, move |ms| {
+            *now.lock().unwrap() += Duration::from_millis(ms)
+        })
     }
 
     /// Lecturas de momentary en orden: `true` hay, `false` falta.
@@ -957,8 +986,11 @@ mod tests {
 
     #[test]
     fn a_lost_witness_never_turns_green_again_but_can_contradict() {
-        let script = readings(&[true, false, true])
-            .push(RungId::Exact, Point::Momentary, Fault::Hz(Some(48_000.0)));
+        let script = readings(&[true, false, true]).push(
+            RungId::Exact,
+            Point::Momentary,
+            Fault::Hz(Some(48_000.0)),
+        );
         let (mut r, advance) = timed(script);
         play(&mut r, 16);
         advance(2_500);
@@ -1005,7 +1037,11 @@ mod tests {
     fn server_that_resamples_is_red_with_both_rates() {
         let v = shared(Fault::Hz(Some(48_000.0)));
         assert_eq!(v.severity(), Severity::NotBitPerfect);
-        let f = v.findings().iter().find(|f| f.reason == Reason::Resampled).unwrap();
+        let f = v
+            .findings()
+            .iter()
+            .find(|f| f.reason == Reason::Resampled)
+            .unwrap();
         assert_eq!(f.detail.as_deref(), Some("44100 → 48000 Hz"));
         assert!(v.reasons().contains(&Reason::SharedServer));
     }
@@ -1014,7 +1050,11 @@ mod tests {
     fn server_that_cannot_be_read_adds_unmeasured() {
         let v = shared(Fault::Hz(None));
         assert_eq!(v.reasons(), &[Reason::SharedServer, Reason::Unmeasured]);
-        let u = v.findings().iter().find(|f| f.reason == Reason::Unmeasured).unwrap();
+        let u = v
+            .findings()
+            .iter()
+            .find(|f| f.reason == Reason::Unmeasured)
+            .unwrap();
         assert_eq!(u.severity(), Severity::Degraded);
     }
 
@@ -1023,7 +1063,12 @@ mod tests {
         let mut r = rig(Script::new(), Script::new());
         play(&mut r, 16);
         r.engine.write(&SourceBlock::F32(&[0.0, 0.0])).unwrap();
-        assert!(r.engine.verdict().reasons().contains(&Reason::IntegerViaFloat));
+        assert!(
+            r.engine
+                .verdict()
+                .reasons()
+                .contains(&Reason::IntegerViaFloat)
+        );
     }
 
     fn dsd_intent() -> Intent {
@@ -1038,7 +1083,10 @@ mod tests {
         Caps {
             native_dsd: true,
             native_rates: vec![88_200],
-            dop: DopRates { confirmed: vec![2_822_400], rejected: Vec::new() },
+            dop: DopRates {
+                confirmed: vec![2_822_400],
+                rejected: Vec::new(),
+            },
             ..FakeCaps::q1(true)
         }
     }
@@ -1062,7 +1110,8 @@ mod tests {
 
     #[test]
     fn a_failed_native_falls_to_dop_and_is_remembered() {
-        let script = Script::new().push(RungId::Native, Point::Open, fail(SinkErrorKind::OpenFailed));
+        let script =
+            Script::new().push(RungId::Native, Point::Open, fail(SinkErrorKind::OpenFailed));
         let mut r = dsd_rig(script);
         let v = play_dsd(&mut r);
         assert_eq!(rung(&r), Some(RungId::Dop));
@@ -1106,17 +1155,31 @@ mod tests {
         assert!(v.is_bit_perfect(), "{v:?}");
         r.engine.set_volume(-6.0);
         r.engine.write(&SourceBlock::S32(&[1, 2])).unwrap();
-        assert_eq!(*r.wire.lock().unwrap(), SampleBlock::S32(&[1, 2]).to_bytes());
-        assert!(!r.engine.verdict().reasons().contains(&Reason::SoftwareVolume));
+        assert_eq!(
+            *r.wire.lock().unwrap(),
+            SampleBlock::S32(&[1, 2]).to_bytes()
+        );
+        assert!(
+            !r.engine
+                .verdict()
+                .reasons()
+                .contains(&Reason::SoftwareVolume)
+        );
     }
 
     #[test]
     fn dop_and_pcm_do_not_share_the_open_stream() {
         let mut r = dsd_rig(Script::new());
-        let caps = Caps { native_rates: Vec::new(), ..dsd_caps() };
+        let caps = Caps {
+            native_rates: Vec::new(),
+            ..dsd_caps()
+        };
         r.engine.play(&dsd_intent(), &caps, &opted());
         assert_eq!(rung(&r), Some(RungId::Dop));
-        let pcm = Intent { file_rate: 176_400, ..intent(24) };
+        let pcm = Intent {
+            file_rate: 176_400,
+            ..intent(24)
+        };
         r.engine.play(&pcm, &caps, &opted());
         assert_eq!(rung(&r), Some(RungId::Exact));
         assert!(!r.engine.reused());
@@ -1131,7 +1194,10 @@ mod tests {
             ..intent(1)
         };
         // Un DAC sin DSD nativo.
-        let caps = Caps { native_rates: Vec::new(), ..FakeCaps::q1(true) };
+        let caps = Caps {
+            native_rates: Vec::new(),
+            ..FakeCaps::q1(true)
+        };
         let v = r.engine.play(&dsd, &caps, &opted());
         assert_eq!(rung(&r), Some(RungId::Shared));
         r.engine.write(&SourceBlock::F32(&[0.0, 0.0])).unwrap();
@@ -1149,7 +1215,9 @@ mod tests {
         // Si se intentara Exact, este Busy quedaría en el historial.
         let script = Script::new().push(RungId::Exact, Point::Open, fail(SinkErrorKind::Busy));
         let mut r = rig(script, Script::new());
-        let v = r.engine.play(&intent(24), &FakeCaps::q1(true), &Policy::default());
+        let v = r
+            .engine
+            .play(&intent(24), &FakeCaps::q1(true), &Policy::default());
         assert_eq!(rung(&r), Some(RungId::Shared));
         assert!(r.exclusive_log.lock().unwrap().is_empty());
         assert!(v.history().is_empty());
@@ -1175,7 +1243,10 @@ mod tests {
             log: r.exclusive_log.clone(),
             wire: r.wire.clone(),
         });
-        let high = Intent { file_rate: 192_000, ..intent(24) };
+        let high = Intent {
+            file_rate: 192_000,
+            ..intent(24)
+        };
         let v = r.engine.play(&high, &caps, &opted());
         assert_eq!(rung(&r), Some(RungId::Exact));
         assert!(v.is_bit_perfect(), "{v:?}");
@@ -1204,7 +1275,8 @@ mod tests {
 
     #[test]
     fn flush_and_drain_never_prepare_again() {
-        let script = Script::new().push(RungId::Exact, Point::WriteAfter, fail(SinkErrorKind::Xrun));
+        let script =
+            Script::new().push(RungId::Exact, Point::WriteAfter, fail(SinkErrorKind::Xrun));
         let mut r = rig(script, Script::new());
         play(&mut r, 24);
         feed(&mut r);
@@ -1241,8 +1313,7 @@ mod tests {
     #[test]
     fn failed_server_flush_reopens_and_keeps_pause_and_xruns() {
         let error = SinkError::new(SinkErrorKind::OpenFailed);
-        let script = Script::new()
-            .push(RungId::Exact, Point::Open, fail(SinkErrorKind::Busy));
+        let script = Script::new().push(RungId::Exact, Point::Open, fail(SinkErrorKind::Busy));
         // El servidor falso ve el intento como exclusivo, con su escalón.
         let server = Script::new()
             .push(RungId::Shared, Point::WriteAfter, fail(SinkErrorKind::Xrun))
@@ -1298,7 +1369,9 @@ mod tests {
         assert_eq!(r.engine.pending_frames(), Some(0));
         assert!(v.is_bit_perfect(), "{v:?}");
         // El empaquetador es el del tema nuevo.
-        r.engine.write(&SourceBlock::S24In32(&[0x123456, 0])).unwrap();
+        r.engine
+            .write(&SourceBlock::S24In32(&[0x123456, 0]))
+            .unwrap();
         assert_eq!(&r.wire.lock().unwrap()[..4], [0x00, 0x56, 0x34, 0x12]);
     }
 
@@ -1393,8 +1466,13 @@ mod tests {
     fn volume_at_max_reaches_the_device_untouched() {
         let mut r = rig(Script::new(), Script::new());
         let v = start(&mut r, &intent(24), &at(0.0));
-        r.engine.write(&SourceBlock::S24In32(&[0x7F_FFFF, -0x80_0000])).unwrap();
-        assert_eq!(*r.wire.lock().unwrap(), [0, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0x80]);
+        r.engine
+            .write(&SourceBlock::S24In32(&[0x7F_FFFF, -0x80_0000]))
+            .unwrap();
+        assert_eq!(
+            *r.wire.lock().unwrap(),
+            [0, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0x80]
+        );
         assert!(v.is_bit_perfect(), "{v:?}");
     }
 
@@ -1405,14 +1483,20 @@ mod tests {
         // Cambia solo el volumen: se reutiliza y se aplica.
         let v = start(&mut r, &intent(24), &at(20.0 * 0.5f64.log10()));
         assert_eq!(count(&r.flushes[0]), 1);
-        r.engine.write(&SourceBlock::S24In32(&[1000, -1000])).unwrap();
+        r.engine
+            .write(&SourceBlock::S24In32(&[1000, -1000]))
+            .unwrap();
         let expected: Vec<u8> = [500i32 << 8, -500 << 8]
             .iter()
             .flat_map(|v| v.to_le_bytes())
             .collect();
         assert_eq!(*r.wire.lock().unwrap(), expected);
         assert_eq!(v.severity(), Severity::NotBitPerfect);
-        let f = v.findings().iter().find(|f| f.reason == Reason::SoftwareVolume).unwrap();
+        let f = v
+            .findings()
+            .iter()
+            .find(|f| f.reason == Reason::SoftwareVolume)
+            .unwrap();
         assert_eq!(f.detail.as_deref(), Some("-6.0 dB"));
     }
 
@@ -1424,9 +1508,15 @@ mod tests {
         let block = [0x7F_FFFF; 4];
         let first = r.engine.write(&SourceBlock::S24In32(&block)).unwrap();
         assert_eq!(first.samples, 2);
-        r.engine.write(&SourceBlock::S24In32(&block[first.samples..])).unwrap();
+        r.engine
+            .write(&SourceBlock::S24In32(&block[first.samples..]))
+            .unwrap();
         let v = r.engine.verdict();
-        let f = v.findings().iter().find(|f| f.reason == Reason::VolumeClipped).unwrap();
+        let f = v
+            .findings()
+            .iter()
+            .find(|f| f.reason == Reason::VolumeClipped)
+            .unwrap();
         assert_eq!(f.detail.as_deref(), Some("4"));
     }
 
@@ -1489,11 +1579,7 @@ mod tests {
             let caps = FakeCaps::q1(true);
             r.engine.exclusive = Box::new(Holding {
                 inner: Spy {
-                    inner: FakeSink::new(
-                        DevicePath("hw:CARD=Q1,DEV=0".into()),
-                        caps,
-                        script,
-                    ),
+                    inner: FakeSink::new(DevicePath("hw:CARD=Q1,DEV=0".into()), caps, script),
                     server: false,
                     log: r.exclusive_log.clone(),
                     wire: r.wire.clone(),
@@ -1515,20 +1601,38 @@ mod tests {
 
     #[test]
     fn unconfirmed_dop_plays_criba_and_says_so_and_confirmed_dop_can_be_green() {
-        let without_native =
-            |dop| Caps { native_dsd: false, native_rates: Vec::new(), dop, ..dsd_caps() };
+        let without_native = |dop| Caps {
+            native_dsd: false,
+            native_rates: Vec::new(),
+            dop,
+            ..dsd_caps()
+        };
         let mut r = dsd_rig(Script::new());
-        let v = r.engine.play(&dsd_intent(), &without_native(DopRates::default()), &opted());
+        let v = r.engine.play(
+            &dsd_intent(),
+            &without_native(DopRates::default()),
+            &opted(),
+        );
         assert_eq!(rung(&r), Some(RungId::Shared));
         assert_eq!(v.dsd_path(), DsdOutput::Pcm);
         assert!(v.reasons().contains(&Reason::DopUnconfirmed));
         // Con volumen iba por CRIBA igual: no se avisa.
         r.engine.set_volume(-6.0);
-        assert!(!r.engine.verdict().reasons().contains(&Reason::DopUnconfirmed));
+        assert!(
+            !r.engine
+                .verdict()
+                .reasons()
+                .contains(&Reason::DopUnconfirmed)
+        );
         assert!(r.exclusive_log.lock().unwrap().is_empty());
 
-        let confirmed = DopRates { confirmed: vec![2_822_400], rejected: Vec::new() };
-        let v = r.engine.play(&dsd_intent(), &without_native(confirmed), &opted());
+        let confirmed = DopRates {
+            confirmed: vec![2_822_400],
+            rejected: Vec::new(),
+        };
+        let v = r
+            .engine
+            .play(&dsd_intent(), &without_native(confirmed), &opted());
         assert_eq!(rung(&r), Some(RungId::Dop));
         assert_eq!(v.dsd_path(), DsdOutput::Dop);
         assert!(v.is_bit_perfect(), "{v:?}");

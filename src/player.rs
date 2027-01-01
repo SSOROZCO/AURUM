@@ -20,7 +20,11 @@ use crate::session::State;
 use crate::verdict::{Finding, PathVerdict, Reason, Severity};
 
 enum Cmd {
-    Load { path: PathBuf, at: f64, volume: f32 },
+    Load {
+        path: PathBuf,
+        at: f64,
+        volume: f32,
+    },
     Pause,
     Resume,
     Stop,
@@ -30,8 +34,15 @@ enum Cmd {
     Release,
     /// Volver a mirar los dispositivos y publicarlos.
     Devices,
-    Select { choice: Choice, release: bool },
-    Exclusive { choice: Choice, on: bool, release: bool },
+    Select {
+        choice: Choice,
+        release: bool,
+    },
+    Exclusive {
+        choice: Choice,
+        on: bool,
+        release: bool,
+    },
     Quit,
 }
 
@@ -69,7 +80,11 @@ fn stalled(published: &Published) -> bool {
 
 /// Mientras el hilo no atendió lo último, vale lo que se le pidió.
 fn view(seen: Status, sent: u64, wanted: (State, f64)) -> (State, f64) {
-    if seen.seq < sent { wanted } else { (seen.state, seen.position) }
+    if seen.seq < sent {
+        wanted
+    } else {
+        (seen.state, seen.position)
+    }
 }
 
 /// El tema que hay que dejar armado al soltar el dispositivo.
@@ -125,9 +140,8 @@ impl Bylgja {
         let screen = Arc::clone(&published);
         let devices = Arc::new(Mutex::new(Devices::default()));
         let listed = Arc::clone(&devices);
-        let thread = std::thread::spawn(move || {
-            run(orders, shared, screen, listed, profiles, dsd_rate)
-        });
+        let thread =
+            std::thread::spawn(move || run(orders, shared, screen, listed, profiles, dsd_rate));
         Self {
             commands,
             status,
@@ -241,11 +255,18 @@ impl Bylgja {
     /// Falso apenas se pide soltar, sin esperar al hilo.
     pub fn holds_exclusive(&self) -> bool {
         !self.stopping.get()
-            && self.status.lock().unwrap_or_else(PoisonError::into_inner).exclusive
+            && self
+                .status
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .exclusive
     }
 
     pub fn devices(&self) -> Devices {
-        self.devices.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.devices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub fn refresh_devices(&self) {
@@ -273,11 +294,23 @@ impl Bylgja {
     }
 
     pub fn set_exclusive(&self, choice: Choice, on: bool, release: bool) {
-        self.switch(Cmd::Exclusive { choice, on, release }, release);
+        self.switch(
+            Cmd::Exclusive {
+                choice,
+                on,
+                release,
+            },
+            release,
+        );
     }
 
     fn stalled(&self) -> bool {
-        stalled(&self.published.lock().unwrap_or_else(PoisonError::into_inner))
+        stalled(
+            &self
+                .published
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
     }
 
     /// Mientras suena bit-perfect, el volumen se regula en el DAC.
@@ -285,7 +318,11 @@ impl Bylgja {
         !self.stopping.get()
             && self.armed.borrow().is_none()
             && !self.stalled()
-            && self.status.lock().unwrap_or_else(PoisonError::into_inner).locked
+            && self
+                .status
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .locked
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -305,7 +342,10 @@ impl Bylgja {
         if self.released.get() {
             return Panel::Released;
         }
-        let published = self.published.lock().unwrap_or_else(PoisonError::into_inner);
+        let published = self
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let stale = published.seq < self.fresh.get();
         if published.busy && !stale && self.armed.borrow().is_none() {
             return Panel::Busy;
@@ -340,10 +380,18 @@ impl Bylgja {
 
 /// Ganancia lineal a dB.
 fn decibels(volume: f32) -> f64 {
-    if volume <= 0.0 { f64::NEG_INFINITY } else { 20.0 * f64::from(volume).log10() }
+    if volume <= 0.0 {
+        f64::NEG_INFINITY
+    } else {
+        20.0 * f64::from(volume).log10()
+    }
 }
 
-type LogKey = (Severity, Vec<(Reason, Option<String>)>, Vec<(Reason, Option<String>)>);
+type LogKey = (
+    Severity,
+    Vec<(Reason, Option<String>)>,
+    Vec<(Reason, Option<String>)>,
+);
 
 /// Lo que distingue un veredicto de otro para el log. Las cifras del volumen y
 /// de lo saturado cambian con cada paso y no cuentan.
@@ -356,7 +404,11 @@ fn log_key(verdict: &PathVerdict) -> LogKey {
             })
             .collect()
     }
-    (verdict.severity(), strip(verdict.findings()), strip(verdict.history()))
+    (
+        verdict.severity(),
+        strip(verdict.findings()),
+        strip(verdict.history()),
+    )
 }
 
 /// `(id de tarjeta, es USB, tiene nodo)`. Sin pedido: el primer USB con nodo,
@@ -381,17 +433,17 @@ mod linux {
     use crate::decode::{DecodeError, TrackDecoder};
     use crate::dsd::{DsdReader, DsdStream, parse_dsd_header};
     use crate::engine::Engine;
-    use crate::hal::{Attempt, Caps, DopRates, DevicePath, DspState, Intent, Policy, RungId};
-    use crate::verdict::Lang;
     use crate::engine::is_raw;
+    use crate::hal::{Attempt, Caps, DevicePath, DopRates, DspState, Intent, Policy, RungId};
     use crate::packer::{SourceBlock, dop_s32_le, dsd_u32_be};
-    use crate::verdict::UNITY_TOLERANCE_DB;
     use crate::profile::{DeviceProfile, ProfileStore, Serial, Strength};
     use crate::registry::{Registry, route};
     use crate::selector::{self, Fault, OptIn, Row};
     use crate::server_sink::ServerSink;
     use crate::session::{CHUNK, Event, Session, SessionError, Source, Step};
+    use crate::verdict::Lang;
     use crate::verdict::SourceDepth;
+    use crate::verdict::UNITY_TOLERANCE_DB;
 
     /// Si nadie pide el siguiente tras el fin natural, se suelta igual.
     const RELEASE_AFTER_END: Duration = Duration::from_secs(3);
@@ -466,9 +518,14 @@ mod linux {
         }
         fn adopt(&mut self, attempt: &Attempt) -> Result<(), DecodeError> {
             self.bits = if is_raw(attempt.rung) {
-                let reader = DsdReader::open(&self.path)
-                    .map_err(|e| DecodeError::Corrupt(e.to_string()))?;
-                Some(Bits { reader, rung: attempt.rung, words: Vec::new(), frame: 0 })
+                let reader =
+                    DsdReader::open(&self.path).map_err(|e| DecodeError::Corrupt(e.to_string()))?;
+                Some(Bits {
+                    reader,
+                    rung: attempt.rung,
+                    words: Vec::new(),
+                    frame: 0,
+                })
             } else {
                 None
             };
@@ -554,7 +611,10 @@ mod linux {
     type Engines = Box<dyn FnMut(DevicePath, DevicePath, Option<String>) -> Engine>;
 
     fn real_engine(hw: DevicePath, measured: DevicePath, node: Option<String>) -> Engine {
-        Engine::new(Box::new(AlsaSink::new(hw)), Box::new(ServerSink::new(measured, node)))
+        Engine::new(
+            Box::new(AlsaSink::new(hw)),
+            Box::new(ServerSink::new(measured, node)),
+        )
     }
 
     /// Se decide al cargar: subir el volumen después no bloquea hasta la
@@ -598,7 +658,11 @@ mod linux {
                 .iter()
                 .map(|e| {
                     let ident = &e.output.ident;
-                    (ident.card_id.as_str(), ident.usbid.is_some(), e.node.name().is_some())
+                    (
+                        ident.card_id.as_str(),
+                        ident.usbid.is_some(),
+                        e.node.name().is_some(),
+                    )
                 })
                 .collect();
             (choose(&cards, env.as_deref()), false)
@@ -623,7 +687,13 @@ mod linux {
                     unverified: identity.unverified.is_some() || identity.unmigrated.is_some(),
                 })
             });
-            Devices { rows, current, missing, opt_in, fault: self.fault.clone() }
+            Devices {
+                rows,
+                current,
+                missing,
+                opt_in,
+                fault: self.fault.clone(),
+            }
         }
 
         /// Suelta el dispositivo ya.
@@ -686,13 +756,20 @@ mod linux {
             self.locked = false;
             self.playing = path.to_path_buf();
             // Después de un fallo no se hereda nada: sinks nuevos.
-            if self.session.as_ref().is_some_and(|(_, _, s)| s.state() == State::Failed) {
+            if self
+                .session
+                .as_ref()
+                .is_some_and(|(_, _, s)| s.state() == State::Failed)
+            {
                 self.session = None;
             }
             if self.registry.cards_changed() || self.session.is_none() {
                 self.registry.refresh();
             }
-            let chosen = self.current(&self.rows()).0.map(|i| &self.registry.devices()[i]);
+            let chosen = self
+                .current(&self.rows())
+                .0
+                .map(|i| &self.registry.devices()[i]);
             self.device_name = chosen.map(|e| e.output.card_name.clone());
             self.reconfirm = false;
             self.relist = true;
@@ -701,7 +778,10 @@ mod linux {
                 volume_db: decibels(self.volume),
                 ..DspState::default()
             };
-            let mut policy = Policy { dsp, exclusive: false };
+            let mut policy = Policy {
+                dsp,
+                exclusive: false,
+            };
             let mut caps = Caps {
                 formats: Vec::new(),
                 max_channels: 0,
@@ -733,14 +813,21 @@ mod linux {
                         }
                     }
                 }
-                None => eprintln!("BYLGJA: no hay dispositivo elegible (elegido {:?})", self.wanted),
+                None => eprintln!(
+                    "BYLGJA: no hay dispositivo elegible (elegido {:?})",
+                    self.wanted
+                ),
             }
 
             let same = matches!(&self.session, Some((h, n, _)) if *h == hw && *n == node);
             if !same {
                 // Primero se suelta el anterior.
                 self.session = None;
-                let measured = if node.is_some() { hw.clone() } else { DevicePath(UNMEASURED.into()) };
+                let measured = if node.is_some() {
+                    hw.clone()
+                } else {
+                    DevicePath(UNMEASURED.into())
+                };
                 eprintln!(
                     "BYLGJA: dispositivo {} nodo {node:?} exclusivo {}",
                     hw.0, policy.exclusive
@@ -748,7 +835,9 @@ mod linux {
                 let engine = (self.engines)(hw.clone(), measured, node.clone());
                 self.session = Some((hw, node, Session::new(engine)));
             }
-            let Some((_, _, session)) = &mut self.session else { return };
+            let Some((_, _, session)) = &mut self.session else {
+                return;
+            };
 
             let dsd = path
                 .extension()
@@ -824,7 +913,9 @@ mod linux {
                 *at = seconds;
                 return;
             }
-            let Some((_, _, session)) = &mut self.session else { return };
+            let Some((_, _, session)) = &mut self.session else {
+                return;
+            };
             let frame = (seconds * f64::from(self.rate)) as u64;
             let frame = session.duration().map_or(frame, |total| frame.min(total));
             if let Err(e) = session.seek(frame) {
@@ -922,7 +1013,11 @@ mod linux {
                     self.fault = None;
                     self.relist = true;
                 }
-                Cmd::Exclusive { choice, on, release } => {
+                Cmd::Exclusive {
+                    choice,
+                    on,
+                    release,
+                } => {
                     // Primero se suelta.
                     if release {
                         self.release();
@@ -1032,7 +1127,10 @@ mod linux {
                         exclusive: false,
                         locked: false,
                     },
-                    None => Status { seq, ..Status::default() },
+                    None => Status {
+                        seq,
+                        ..Status::default()
+                    },
                 },
             }
         }
@@ -1124,14 +1222,14 @@ mod linux {
     mod worker_tests {
         use super::*;
         use crate::devices::tests::{proc, sys};
+        use crate::hal::RateSet;
         use crate::hal::{
             FakeCaps, FakeSink, Fault as SinkFault, PcmSink, Point, Prepared, Script, SinkError,
             SinkErrorKind, Target, Written,
         };
-        use crate::hal::RateSet;
+        use crate::nodes::DumpSource;
         use crate::packer::SampleBlock;
         use crate::probe::SampleFormat;
-        use crate::nodes::DumpSource;
 
         struct NoNodes;
 
@@ -1150,7 +1248,8 @@ mod linux {
             file[64..72].copy_from_slice(&80u64.to_le_bytes()); // 10 bytes por canal
             file[72..76].copy_from_slice(&4096u32.to_le_bytes());
             file.extend(vec![0x55; 8192]);
-            let path = std::env::temp_dir().join(format!("aurum-bits-{tag}-{}.dsf", std::process::id()));
+            let path =
+                std::env::temp_dir().join(format!("aurum-bits-{tag}-{}.dsf", std::process::id()));
             std::fs::write(&path, file).unwrap();
             (Dsd::open(&path, 88_200).unwrap(), path)
         }
@@ -1172,18 +1271,26 @@ mod linux {
                 _ => Vec::new(),
             };
             source.adopt(&attempt(RungId::Native)).unwrap();
-            assert_eq!((source.intent().file_rate, source.total_frames()), (88_200, Some(3)));
+            assert_eq!(
+                (source.intent().file_rate, source.total_frames()),
+                (88_200, Some(3))
+            );
             // 10 bytes de música y 2 de silencio; ni un cero.
             assert_eq!(bytes(source.next_block().unwrap()), [0x55; 24]);
             assert!(source.next_block().unwrap().is_none());
 
             source.adopt(&attempt(RungId::Dop)).unwrap();
-            assert_eq!((source.intent().file_rate, source.total_frames()), (176_400, Some(5)));
+            assert_eq!(
+                (source.intent().file_rate, source.total_frames()),
+                (176_400, Some(5))
+            );
             assert_eq!(source.seek(3).unwrap(), 3);
             // Cuadro impar: sigue el marcador 0xFA.
             assert_eq!(
                 bytes(source.next_block().unwrap())[..12],
-                [0, 0x55, 0x55, 0xFA, 0, 0x55, 0x55, 0xFA, 0, 0x55, 0x55, 0x05]
+                [
+                    0, 0x55, 0x55, 0xFA, 0, 0x55, 0x55, 0xFA, 0, 0x55, 0x55, 0x05
+                ]
             );
 
             source.adopt(&attempt(RungId::Shared)).unwrap();
@@ -1233,7 +1340,8 @@ mod linux {
             out.extend(b"data");
             out.extend((data.len() as u32).to_le_bytes());
             out.extend(data);
-            let path = std::env::temp_dir().join(format!("aurum-fail-{tag}-{}.wav", std::process::id()));
+            let path =
+                std::env::temp_dir().join(format!("aurum-fail-{tag}-{}.wav", std::process::id()));
             std::fs::write(&path, out).unwrap();
             path
         }
@@ -1253,12 +1361,16 @@ mod linux {
                 // El servidor admite lo que se le pida.
                 let mut any = FakeCaps::q1(true);
                 any.formats = Caps::uniform(
-                    &[SampleFormat::S16Le, SampleFormat::S24Le, SampleFormat::S32Le, SampleFormat::Special],
+                    &[
+                        SampleFormat::S16Le,
+                        SampleFormat::S24Le,
+                        SampleFormat::S32Le,
+                        SampleFormat::Special,
+                    ],
                     &RateSet::discrete(&[44_100, 48_000]),
                 );
-                let sink = |script| {
-                    Box::new(ServerFake(FakeSink::new(hw.clone(), any.clone(), script)))
-                };
+                let sink =
+                    |script| Box::new(ServerFake(FakeSink::new(hw.clone(), any.clone(), script)));
                 Engine::new(sink(Script::new()), sink(script))
             });
             worker
@@ -1329,7 +1441,11 @@ mod linux {
         fn after_a_sink_failure_the_next_track_starts_clean() {
             let mut worker = failing_once("sequence");
             let path = wav("sequence");
-            let load = |path: &Path| Cmd::Load { path: path.into(), at: 0.0, volume: 1.0 };
+            let load = |path: &Path| Cmd::Load {
+                path: path.into(),
+                at: 0.0,
+                volume: 1.0,
+            };
             worker.handle(load(&path));
             pump(&mut worker, |state, _| state == State::Failed);
             let failed = shown(&worker);
@@ -1349,7 +1465,11 @@ mod linux {
             let mut worker = worker("missing");
             let good = wav("missing");
             let path = good.with_extension("later.wav");
-            worker.handle(Cmd::Load { path: path.clone(), at: 7.0, volume: 1.0 });
+            worker.handle(Cmd::Load {
+                path: path.clone(),
+                at: 7.0,
+                volume: 1.0,
+            });
             let status = worker.status(1);
             assert!(status.state == State::Failed && status.position == 7.0);
             assert!(worker.failure.is_some());
@@ -1369,7 +1489,11 @@ mod linux {
         fn a_device_failure_keeps_the_place_until_play() {
             let mut worker = failing_once("declared");
             let path = wav("declared");
-            worker.handle(Cmd::Load { path: path.clone(), at: 0.0, volume: 1.0 });
+            worker.handle(Cmd::Load {
+                path: path.clone(),
+                at: 0.0,
+                volume: 1.0,
+            });
             pump(&mut worker, |state, _| state == State::Failed);
             let (failed, _) = worker.failure.clone().expect("sin declarar");
             assert_eq!(failed.retry_at(12.0), 12.0);
@@ -1383,7 +1507,10 @@ mod linux {
         #[test]
         fn a_file_failure_while_playing_restarts_from_the_top() {
             let cause = SessionError::Decode(DecodeError::Seek("x".into()));
-            assert_eq!(Failed::new(Stage::Playing, cause.clone()).retry_at(12.0), 0.0);
+            assert_eq!(
+                Failed::new(Stage::Playing, cause.clone()).retry_at(12.0),
+                0.0
+            );
             // Al abrir no se llegó a ningún punto malo: se respeta el pedido.
             assert_eq!(Failed::new(Stage::Open, cause).retry_at(12.0), 12.0);
         }
@@ -1392,7 +1519,11 @@ mod linux {
         fn play_after_a_failure_tries_again() {
             let mut worker = failing_once("retry");
             let path = wav("retry");
-            worker.handle(Cmd::Load { path: path.clone(), at: 0.0, volume: 1.0 });
+            worker.handle(Cmd::Load {
+                path: path.clone(),
+                at: 0.0,
+                volume: 1.0,
+            });
             pump(&mut worker, |state, _| state == State::Failed);
             worker.handle(Cmd::Resume);
             pump(&mut worker, |_, written| written > 0);
@@ -1407,7 +1538,12 @@ mod linux {
                 assert!(!locks(Some(rung), 0.9));
                 assert!(!locks(Some(rung), 0.0));
             }
-            for rung in [RungId::Resampled, RungId::Truncated, RungId::Shared, RungId::Criba] {
+            for rung in [
+                RungId::Resampled,
+                RungId::Truncated,
+                RungId::Shared,
+                RungId::Criba,
+            ] {
                 assert!(!locks(Some(rung), 1.0));
             }
             assert!(!locks(None, 1.0));
@@ -1435,7 +1571,11 @@ mod linux {
         #[test]
         fn a_toggle_on_an_absent_device_says_so() {
             let mut worker = worker("toggle-absent");
-            let gone = Choice { card_id: "Nada".into(), device: 0, key: "USB=9999:9999".into() };
+            let gone = Choice {
+                card_id: "Nada".into(),
+                device: 0,
+                key: "USB=9999:9999".into(),
+            };
             worker.set_exclusive(&gone, true);
             assert_eq!(worker.fault, Some(Fault::DeviceMissing));
         }
@@ -1456,14 +1596,24 @@ mod tests {
 
     #[test]
     fn the_request_holds_until_the_thread_answers() {
-        let old = Status { seq: 1, state: State::Ended, position: 9.0, exclusive: false, locked: false };
+        let old = Status {
+            seq: 1,
+            state: State::Ended,
+            position: 9.0,
+            exclusive: false,
+            locked: false,
+        };
         assert!(view(old, 2, (State::Playing, 0.0)) == (State::Playing, 0.0));
         assert!(view(old, 1, (State::Playing, 0.0)) == (State::Ended, 9.0));
     }
 
     #[test]
     fn a_usb_device_with_a_node_is_preferred() {
-        let cards = [("PCH", false, true), ("Mudo", true, false), ("Q1", true, true)];
+        let cards = [
+            ("PCH", false, true),
+            ("Mudo", true, false),
+            ("Q1", true, true),
+        ];
         assert_eq!(choose(&cards, None), Some(2));
         assert_eq!(choose(&cards[..2], None), Some(0));
         assert_eq!(choose(&cards, Some("Mudo")), Some(1));
@@ -1501,7 +1651,6 @@ mod tests {
         remote.status.lock().unwrap().locked = false;
         remote.set_volume(0.3);
         assert_eq!(remote.volume.get(), 0.3);
-
     }
 
     #[test]
@@ -1533,8 +1682,13 @@ mod tests {
     /// Sin hilo: el test hace de motor.
     fn remote(playing: &str, at: f64) -> (Bylgja, Receiver<(u64, Cmd)>) {
         let (commands, orders) = channel();
-        let status =
-            Status { seq: 0, state: State::Playing, position: at, exclusive: true, locked: false };
+        let status = Status {
+            seq: 0,
+            state: State::Playing,
+            position: at,
+            exclusive: true,
+            locked: false,
+        };
         let remote = Bylgja {
             commands,
             status: Arc::new(Mutex::new(status)),

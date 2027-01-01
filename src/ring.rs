@@ -159,7 +159,9 @@ pub fn ring(
     if channels == 0 || frames == 0 {
         return Err(RingError::BadSize);
     }
-    let capacity = frames.checked_next_power_of_two().ok_or(RingError::BadSize)?;
+    let capacity = frames
+        .checked_next_power_of_two()
+        .ok_or(RingError::BadSize)?;
     let samples = capacity.checked_mul(channels).ok_or(RingError::BadSize)?;
     let shared = Arc::new(Shared {
         data: (0..samples).map(|_| AtomicU32::new(0)).collect(),
@@ -226,7 +228,9 @@ impl Producer {
         }
         self.head += frames as u64;
         shared.head.store(self.head, Ordering::Release);
-        shared.max_fill.fetch_max(self.head - tail, Ordering::Relaxed);
+        shared
+            .max_fill
+            .fetch_max(self.head - tail, Ordering::Relaxed);
         Ok(frames)
     }
 
@@ -272,7 +276,9 @@ impl Consumer {
         let generation = (epoch >> POS_BITS) as u16;
         let floor = epoch & POS_MASK;
         if floor > self.tail {
-            shared.discarded.fetch_add(floor - self.tail, Ordering::Relaxed);
+            shared
+                .discarded
+                .fetch_add(floor - self.tail, Ordering::Relaxed);
             self.tail = floor;
         }
         let available = head.saturating_sub(self.tail);
@@ -453,11 +459,23 @@ mod tests {
 
     #[test]
     fn wrong_blocks_and_sizes_are_refused() {
-        assert!(matches!(ring(SampleKind::S16, 0, 8), Err(RingError::BadSize)));
-        assert!(matches!(ring(SampleKind::S16, 2, 0), Err(RingError::BadSize)));
+        assert!(matches!(
+            ring(SampleKind::S16, 0, 8),
+            Err(RingError::BadSize)
+        ));
+        assert!(matches!(
+            ring(SampleKind::S16, 2, 0),
+            Err(RingError::BadSize)
+        ));
         let (mut p, _c) = stereo(8);
-        assert_eq!(p.write(&SourceBlock::S16(&[0, 0])), Err(RingError::WrongKind));
-        assert_eq!(p.write(&SourceBlock::S32(&[0])), Err(RingError::PartialFrame));
+        assert_eq!(
+            p.write(&SourceBlock::S16(&[0, 0])),
+            Err(RingError::WrongKind)
+        );
+        assert_eq!(
+            p.write(&SourceBlock::S32(&[0])),
+            Err(RingError::PartialFrame)
+        );
         assert_eq!(p.stats().written, 0);
     }
 

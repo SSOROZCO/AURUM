@@ -4,7 +4,7 @@
 //! Vista Biblioteca: una carpeta de la base es un álbum.
 use crate::db::{TrackDatabase, TrackMeta};
 use crate::i18n::{self, Lang, Notice};
-use crate::scan::{start_scan, ScanMsg, ScanSummary};
+use crate::scan::{ScanMsg, ScanSummary, start_scan};
 use crate::{AlbumItem, AlbumRow, AppWindow, LibraryState, RootItem};
 use image::DynamicImage;
 use rayon::prelude::*;
@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -107,17 +107,18 @@ impl LibraryController {
         state.on_filter_changed(move |text| {
             let inner = c.clone();
             let text = normalize(&text);
-            c.search_timer.start(TimerMode::SingleShot, DEBOUNCE, move || {
-                if *inner.filter.borrow() == text {
-                    return;
-                }
-                inner.filter.replace(text.clone());
-                inner.rebuild();
-                if let Some(w) = inner.window.upgrade() {
-                    let s = w.global::<LibraryState>();
-                    s.set_filter_serial(s.get_filter_serial().wrapping_add(1));
-                }
-            });
+            c.search_timer
+                .start(TimerMode::SingleShot, DEBOUNCE, move || {
+                    if *inner.filter.borrow() == text {
+                        return;
+                    }
+                    inner.filter.replace(text.clone());
+                    inner.rebuild();
+                    if let Some(w) = inner.window.upgrade() {
+                        let s = w.global::<LibraryState>();
+                        s.set_filter_serial(s.get_filter_serial().wrapping_add(1));
+                    }
+                });
         });
 
         let c = this.clone();
@@ -128,11 +129,12 @@ impl LibraryController {
             }
             let cols = (((width - 56.0 + 16.0) / 166.0).floor() as usize).max(1);
             let inner = c.clone();
-            c.resize_timer.start(TimerMode::SingleShot, DEBOUNCE, move || {
-                if inner.cols.replace(cols) != cols {
-                    inner.rebuild();
-                }
-            });
+            c.resize_timer
+                .start(TimerMode::SingleShot, DEBOUNCE, move || {
+                    if inner.cols.replace(cols) != cols {
+                        inner.rebuild();
+                    }
+                });
         });
 
         this
@@ -166,7 +168,10 @@ impl LibraryController {
             match result {
                 Ok(library) => {
                     this.apply(library);
-                    eprintln!("AURUM biblioteca: carga completa en {} ms", started.elapsed().as_millis());
+                    eprintln!(
+                        "AURUM biblioteca: carga completa en {} ms",
+                        started.elapsed().as_millis()
+                    );
                 }
                 Err(e) => eprintln!("AURUM biblioteca: no se pudo leer la base: {e}"),
             }
@@ -177,13 +182,22 @@ impl LibraryController {
     }
 
     fn apply(&self, library: Library) {
-        let totals = (library.albums.len() as u64, library.tracks as u64, library.bytes);
+        let totals = (
+            library.albums.len() as u64,
+            library.tracks as u64,
+            library.bytes,
+        );
         self.totals.set(Some(totals));
         self.publish_stats();
         let mut albums = library.albums;
         let covers = albums
             .iter_mut()
-            .map(|a| a.cover.take().map(slint::Image::from_rgb8).unwrap_or_default())
+            .map(|a| {
+                a.cover
+                    .take()
+                    .map(slint::Image::from_rgb8)
+                    .unwrap_or_default()
+            })
             .collect();
         self.covers.replace(covers);
         self.albums.replace(albums);
@@ -211,15 +225,20 @@ impl LibraryController {
     }
 
     fn publish_notices(&self) {
-        let Some(w) = self.window.upgrade() else { return };
+        let Some(w) = self.window.upgrade() else {
+            return;
+        };
         let lang = self.lang();
         let lines: Vec<String> = self.notices.borrow().iter().map(|n| n.text(lang)).collect();
-        w.global::<LibraryState>().set_notice(lines.join("\n").into());
+        w.global::<LibraryState>()
+            .set_notice(lines.join("\n").into());
     }
 
     /// Rehace en el idioma actual todo lo que la Biblioteca arma en Rust.
     pub fn retranslate(&self) {
-        let Some(w) = self.window.upgrade() else { return };
+        let Some(w) = self.window.upgrade() else {
+            return;
+        };
         self.publish_stats();
         // La interfaz borra el aviso al cerrar el panel: uno viejo no vuelve.
         if !w.global::<LibraryState>().get_notice().is_empty() {
@@ -236,24 +255,27 @@ impl LibraryController {
     }
 
     fn publish_roots(&self) {
-        let Some(w) = self.window.upgrade() else { return };
+        let Some(w) = self.window.upgrade() else {
+            return;
+        };
         let items: Vec<RootItem> = self
             .roots
             .borrow()
             .iter()
-            .map(|root| {
-                RootItem {
-                    name: root_name(root).into(),
-                    path: root.to_string_lossy().as_ref().into(),
-                }
+            .map(|root| RootItem {
+                name: root_name(root).into(),
+                path: root.to_string_lossy().as_ref().into(),
             })
             .collect();
-        w.global::<LibraryState>().set_roots(ModelRc::new(VecModel::from(items)));
+        w.global::<LibraryState>()
+            .set_roots(ModelRc::new(VecModel::from(items)));
     }
 
     /// Agrega una raíz y la escanea. No toca la carpeta actual ni la cola.
     pub fn add_root(self: &Rc<Self>, folder: PathBuf) {
-        let Some(w) = self.window.upgrade() else { return };
+        let Some(w) = self.window.upgrade() else {
+            return;
+        };
         let state = w.global::<LibraryState>();
         if state.get_scanning() {
             return;
@@ -309,7 +331,9 @@ impl LibraryController {
 
     /// Reescanea las raíces de a una y quita los temas cuyo archivo ya no existe.
     pub fn rescan(self: &Rc<Self>) {
-        let Some(w) = self.window.upgrade() else { return };
+        let Some(w) = self.window.upgrade() else {
+            return;
+        };
         let state = w.global::<LibraryState>();
         let roots = self.roots.borrow().clone();
         if state.get_scanning() || roots.is_empty() {
@@ -373,7 +397,9 @@ impl LibraryController {
 
     /// Vacía la Biblioteca entera. Devuelve si se pudo.
     pub fn clear(self: &Rc<Self>) -> bool {
-        let Some(w) = self.window.upgrade() else { return false };
+        let Some(w) = self.window.upgrade() else {
+            return false;
+        };
         let state = w.global::<LibraryState>();
         state.set_confirm_clear(false);
         if state.get_scanning() {
@@ -499,7 +525,10 @@ fn is_visible(path: &Path, roots: &[PathBuf]) -> bool {
 
 fn root_name(root: &Path) -> String {
     // "/" no tiene nombre: se muestra la ruta.
-    root.file_name().unwrap_or(root.as_os_str()).to_string_lossy().into_owned()
+    root.file_name()
+        .unwrap_or(root.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Motivo para no borrar nada de una raíz, si lo hay. El dev solo no dice
@@ -544,11 +573,17 @@ fn is_ghost(path: &Path, root: &Path) -> bool {
 
 /// Borra del índice los temas elegidos y las miniaturas de carpetas sin temas.
 fn purge(db: &TrackDatabase, gone: impl Fn(&Path) -> bool) -> anyhow::Result<()> {
-    let (removed, kept): (Vec<PathBuf>, Vec<PathBuf>) =
-        db.list_all_track_metas()?.into_iter().map(|m| m.path).partition(|p| gone(p));
+    let (removed, kept): (Vec<PathBuf>, Vec<PathBuf>) = db
+        .list_all_track_metas()?
+        .into_iter()
+        .map(|m| m.path)
+        .partition(|p| gone(p));
     let alive: HashSet<&Path> = kept.iter().filter_map(|p| p.parent()).collect();
-    let empty: HashSet<&Path> =
-        removed.iter().filter_map(|p| p.parent()).filter(|f| !alive.contains(f)).collect();
+    let empty: HashSet<&Path> = removed
+        .iter()
+        .filter_map(|p| p.parent())
+        .filter(|f| !alive.contains(f))
+        .collect();
     db.remove_tracks(&removed)?;
     for folder in empty {
         db.remove_thumb(folder)?;
@@ -565,7 +600,10 @@ async fn scan_root(db: Arc<TrackDatabase>, folder: PathBuf) -> ScanSummary {
             return summary;
         }
     }
-    ScanSummary { failed: true, ..Default::default() }
+    ScanSummary {
+        failed: true,
+        ..Default::default()
+    }
 }
 
 fn saved_dev(db: &TrackDatabase, root: &Path) -> Option<u64> {
@@ -573,7 +611,9 @@ fn saved_dev(db: &TrackDatabase, root: &Path) -> Option<u64> {
         eprintln!("AURUM biblioteca: no se pudieron leer los dispositivos: {e}");
         Vec::new()
     });
-    devs.into_iter().find(|(r, _)| r == root).map(|(_, dev)| dev)
+    devs.into_iter()
+        .find(|(r, _)| r == root)
+        .map(|(_, dev)| dev)
 }
 
 /// Reemplaza el dev guardado de una raíz; con None lo olvida.
@@ -618,7 +658,11 @@ async fn clean_ghosts(db: Arc<TrackDatabase>, root: PathBuf) -> anyhow::Result<(
 }
 
 fn row(kind: i32, letter: String, albums: Vec<AlbumItem>) -> AlbumRow {
-    AlbumRow { kind, letter: letter.into(), albums: ModelRc::new(VecModel::from(albums)) }
+    AlbumRow {
+        kind,
+        letter: letter.into(),
+        albums: ModelRc::new(VecModel::from(albums)),
+    }
 }
 
 fn load(db: &TrackDatabase, roots: &[PathBuf]) -> anyhow::Result<Library> {
@@ -638,7 +682,11 @@ fn load(db: &TrackDatabase, roots: &[PathBuf]) -> anyhow::Result<Library> {
         let cover = catch_unwind(AssertUnwindSafe(|| load_cover(db, &a.folder, &a.track)));
         a.cover = cover.unwrap_or(None);
     });
-    Ok(Library { albums, tracks: metas.len(), bytes })
+    Ok(Library {
+        albums,
+        tracks: metas.len(),
+        bytes,
+    })
 }
 
 /// Miniatura guardada, portada embebida o imagen suelta, en ese orden.
@@ -687,7 +735,9 @@ fn pixels(image: &image::RgbImage) -> Pixels {
 
 /// Imágenes de la carpeta: primero los nombres conocidos, después por tamaño.
 fn image_candidates(folder: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
     let mut found: Vec<(usize, Reverse<u64>, PathBuf)> = entries
         .flatten()
         .filter_map(|entry| {
@@ -701,7 +751,10 @@ fn image_candidates(folder: &Path) -> Vec<PathBuf> {
                 return None;
             }
             let stem = path.file_stem()?.to_string_lossy().to_lowercase();
-            let rank = COVER_NAMES.iter().position(|n| *n == stem).unwrap_or(COVER_NAMES.len());
+            let rank = COVER_NAMES
+                .iter()
+                .position(|n| *n == stem)
+                .unwrap_or(COVER_NAMES.len());
             let size = std::fs::metadata(&path).ok()?.len();
             Some((rank, Reverse(size), path))
         })
@@ -718,9 +771,12 @@ fn folder_image(folder: &Path) -> Option<DynamicImage> {
 
 fn group(metas: &[TrackMeta]) -> Vec<Album> {
     // Por carpeta: formatos presentes y un archivo DSD representante.
-    let mut folders: HashMap<&Path, (BTreeSet<String>, Option<&Path>, Option<&Path>)> = HashMap::new();
+    let mut folders: HashMap<&Path, (BTreeSet<String>, Option<&Path>, Option<&Path>)> =
+        HashMap::new();
     for meta in metas {
-        let Some(folder) = meta.path.parent() else { continue };
+        let Some(folder) = meta.path.parent() else {
+            continue;
+        };
         let label = format_label(&meta.path);
         let (formats, dsd_file, track) = folders.entry(folder).or_default();
         let current = meta.path.as_path();
@@ -759,7 +815,10 @@ fn group(metas: &[TrackMeta]) -> Vec<Album> {
 
 /// Familia del archivo según su extensión; DSF y DFF son "DSD".
 fn format_label(path: &Path) -> String {
-    let ext = path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_uppercase())
+        .unwrap_or_default();
     match ext.as_str() {
         "DSF" | "DFF" => "DSD".to_string(),
         _ => ext,
@@ -787,7 +846,9 @@ fn dsd_label(sample_rate: usize) -> &'static str {
 
 fn display_name(folder: &Path) -> String {
     let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
-    let Some(name) = file_name(folder) else { return folder.to_string_lossy().into_owned() };
+    let Some(name) = file_name(folder) else {
+        return folder.to_string_lossy().into_owned();
+    };
     match folder.parent().and_then(file_name) {
         Some(parent) if is_disc(&name) => format!("{parent} / {name}"),
         _ => name,
@@ -902,7 +963,10 @@ mod tests {
     fn miniatura_sin_ampliar() {
         let big = shrink(DynamicImage::new_rgb8(1000, 500));
         assert_eq!(big.dimensions(), (224, 112));
-        assert_eq!(shrink(DynamicImage::new_rgb8(100, 80)).dimensions(), (100, 80));
+        assert_eq!(
+            shrink(DynamicImage::new_rgb8(100, 80)).dimensions(),
+            (100, 80)
+        );
         let jpeg = encode_jpeg(&big).unwrap();
         assert_eq!(decode(&jpeg).unwrap().width(), 224);
     }
@@ -911,7 +975,12 @@ mod tests {
     fn preferencia_de_tapa() {
         let dir = std::env::temp_dir().join(format!("aurum-tapas-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (name, size) in [("scan.png", 30), ("back.jpg", 90), ("Cover.JPG", 1), ("._cover.jpg", 99)] {
+        for (name, size) in [
+            ("scan.png", 30),
+            ("back.jpg", 90),
+            ("Cover.JPG", 1),
+            ("._cover.jpg", 99),
+        ] {
             std::fs::write(dir.join(name), vec![0u8; size]).unwrap();
         }
         let names: Vec<_> = image_candidates(&dir)
@@ -960,20 +1029,35 @@ mod tests {
 
     #[test]
     fn no_borra_sin_lectura_o_sin_musica() {
-        let failed = ScanSummary { failed: true, ..Default::default() };
+        let failed = ScanSummary {
+            failed: true,
+            ..Default::default()
+        };
         assert!(verdict("x", &failed, None, None).is_some());
         assert!(verdict("x", &ScanSummary::default(), None, None).is_some());
-        let music = ScanSummary { found: 1, ..Default::default() };
+        let music = ScanSummary {
+            found: 1,
+            ..Default::default()
+        };
         assert!(verdict("x", &music, None, None).is_none());
     }
 
     #[test]
     fn disco_desconectado_solo_con_dev_distinto_y_sin_musica() {
-        let failed = ScanSummary { failed: true, ..Default::default() };
+        let failed = ScanSummary {
+            failed: true,
+            ..Default::default()
+        };
         let empty = ScanSummary::default();
-        let music = ScanSummary { found: 1, ..Default::default() };
+        let music = ScanSummary {
+            found: 1,
+            ..Default::default()
+        };
         let says_disk = |s: &ScanSummary, saved, current| {
-            matches!(verdict("x", s, saved, current), Some(Notice::DiskMissing(_)))
+            matches!(
+                verdict("x", s, saved, current),
+                Some(Notice::DiskMissing(_))
+            )
         };
         assert!(says_disk(&empty, Some(1), Some(2)));
         assert!(says_disk(&failed, Some(1), Some(2)));
