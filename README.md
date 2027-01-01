@@ -2,15 +2,13 @@
 
 A fast, lightweight, high-fidelity music player for Linux built with [Rust](https://www.rust-lang.org/) & [Slint](https://slint.dev/), optimized for old hardware.
 
-*Made in Mendoza, Argentina. Mate, the Andes, and a good ear.*
-
 ![AURUM library: albums in a cover grid, one folder each](screenshot-library.avif)
 
 Fork of [slix-player](https://github.com/cetra3/slix-player) featuring a re-architected audio engine with on-the-fly DSD playback, zero-allocation waveform rendering, and click-free state transitions. Its audio engine is BYLGJA. AURUM runs on Linux only: building it for any other system stops with an error. Verified on Arch Linux and Desert OS on resource-constrained hardware.
 
 ![AURUM on Desert OS, playing native DSD over the Libertad background](screenshot-desktop.avif)
 
-*AURUM on Desert OS. Native DSD, an exclusive DAC, and Libertad, the built-in background, behind the queue.*
+*AURUM on Desert OS. Native DSD and an exclusive DAC.*
 
 ---
 
@@ -139,6 +137,12 @@ so trim the list to what your DAC really supports.
 - **Audio Output:** BYLGJA over ALSA (`hw:` for exclusive mode, the PipeWire plugin for the shared route)
 - **Storage & Cache:** [fjall](https://fjall-rs.github.io/)
 - **OS Media Controls (MPRIS):** [souvlaki](https://github.com/Sinono3/souvlaki)
+
+---
+
+Maintained by [Sergio Sebastián Orozco](https://github.com/SSOROZCO).
+
+*Made in Mendoza. Mate in hand, the Andes behind, no unnecessary dependencies.*
 
 ---
 
