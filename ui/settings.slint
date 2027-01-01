@@ -153,6 +153,12 @@ export component SettingsPanel inherits Rectangle {
                     font-size: 14px;
                     font-weight: 700;
                 }
+                Text {
+                    text: I18n.t.made-in;
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
                 Link {
                     label: "github.com/SSOROZCO/AURUM";
                     clicked => { root.open-url("https://github.com/SSOROZCO/AURUM"); }
@@ -168,6 +174,7 @@ export component SettingsPanel inherits Rectangle {
                 Row { name: "Rust"; desc: I18n.t.desc-rust; url: "https://www.rust-lang.org"; open-url(u) => { root.open-url(u); } }
                 Row { name: "Slint"; desc: I18n.t.desc-slint; url: "https://slint.dev"; open-url(u) => { root.open-url(u); } }
                 Row { name: "Symphonia"; desc: I18n.t.desc-symphonia; url: "https://github.com/pdeljanov/Symphonia"; open-url(u) => { root.open-url(u); } }
+                Row { name: "BYLGJA"; desc: I18n.t.desc-bylgja; url: "https://github.com/SSOROZCO/AURUM/blob/main/src/engine.rs"; open-url(u) => { root.open-url(u); } }
                 Row { name: "DSF / DFF"; desc: I18n.t.desc-dsd; url: "https://github.com/SSOROZCO/AURUM"; open-url(u) => { root.open-url(u); } }
                 Row { name: "fjall"; desc: I18n.t.desc-fjall; url: "https://fjall-rs.github.io"; open-url(u) => { root.open-url(u); } }
                 Row { name: "souvlaki"; desc: I18n.t.desc-souvlaki; url: "https://github.com/Sinono3/souvlaki"; open-url(u) => { root.open-url(u); } }

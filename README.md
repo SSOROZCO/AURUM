@@ -2,6 +2,8 @@
 
 A fast, lightweight, high-fidelity music player for Linux built with [Rust](https://www.rust-lang.org/) & [Slint](https://slint.dev/), optimized for old hardware.
 
+*Made in Mendoza, Argentina. Mate, the Andes, and a good ear.*
+
 ![AURUM library: 216 albums, one folder each](screenshot.avif)
 
 Fork of [slix-player](https://github.com/cetra3/slix-player) featuring a re-architected audio engine with on-the-fly DSD playback, zero-allocation waveform rendering, and click-free state transitions. Its audio engine is BYLGJA. AURUM runs on Linux only: building it for any other system stops with an error. Verified on Arch Linux and Desert OS on resource-constrained hardware.

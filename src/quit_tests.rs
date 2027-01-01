@@ -85,9 +85,12 @@ fn click(window: &AppWindow, x: f32, y: f32) {
     window.window().dispatch_event(WindowEvent::PointerReleased { position, button });
 }
 
-/// El nombre AURUM y la primera entrada del menú, en una ventana de 1280.
+/// El nombre AURUM y las entradas del menú, en una ventana de 1280.
+/// Menú en y=50, relleno 6, ítems de 36 con 2 de separación y un separador de 1.
 const BRAND: (f32, f32) = (60.0, 28.0);
-const FIRST_ENTRY: (f32, f32) = (60.0, 74.0);
+const ABOUT_ENTRY: (f32, f32) = (60.0, 74.0);
+const CONFIG_ENTRY: (f32, f32) = (60.0, 112.0);
+const QUIT_ENTRY: (f32, f32) = (60.0, 153.0);
 
 fn open_menu(window: &AppWindow) {
     click(window, BRAND.0, BRAND.1);
@@ -99,7 +102,7 @@ fn the_brand_opens_the_menu_and_quit_closes_the_app() {
     let window = window();
     assert!(!window.get_show_menu());
     open_menu(&window);
-    click(&window, FIRST_ENTRY.0, FIRST_ENTRY.1);
+    click(&window, QUIT_ENTRY.0, QUIT_ENTRY.1);
     assert!(!window.window().is_visible());
 }
 
@@ -121,6 +124,23 @@ fn a_click_outside_closes_the_menu_without_quitting() {
     click(&window, 640.0, 400.0);
     assert!(!window.get_show_menu() && window.window().is_visible());
     // Donde estaba la entrada ya no hay nada que salga.
-    click(&window, FIRST_ENTRY.0, FIRST_ENTRY.1);
+    click(&window, QUIT_ENTRY.0, QUIT_ENTRY.1);
     assert!(window.window().is_visible());
+}
+
+#[test]
+fn the_menu_opens_about_and_config_and_ctrl_comma_opens_config() {
+    let window = window();
+    open_menu(&window);
+    click(&window, ABOUT_ENTRY.0, ABOUT_ENTRY.1);
+    assert!(!window.get_show_menu());
+    assert!(window.get_show_settings(), "Acerca de no abrió");
+    window.set_show_settings(false);
+    open_menu(&window);
+    click(&window, CONFIG_ENTRY.0, CONFIG_ENTRY.1);
+    assert!(!window.get_show_menu());
+    assert!(window.get_show_config(), "Configuración no abrió");
+    window.set_show_config(false);
+    ctrl(&window, ",");
+    assert!(window.get_show_config(), "Ctrl+, no abrió Configuración");
 }

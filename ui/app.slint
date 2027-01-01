@@ -126,8 +126,6 @@ export component AppWindow inherits Window {
                 close => { root.hide(); }
                 open-menu => { root.show-menu = true; key-handler.focus(); }
                 release-focus => { key-handler.focus(); }
-                open-settings => { root.show-settings = true; key-handler.focus(); }
-                open-config => { root.show-config = true; key-handler.focus(); }
                 show-library: root.show-library;
                 toggle-library => { root.toggle-library(); }
             }
@@ -204,8 +202,12 @@ export component AppWindow inherits Window {
         height: 100%;
         menu-y: Theme.topbar-height - 6px;
         quit-label: I18n.t.quit;
+        about-label: I18n.t.about-title;
+        config-label: I18n.t.settings-title;
         close => { root.show-menu = false; key-handler.focus(); }
         quit => { root.show-menu = false; root.hide(); }
+        open-about => { root.show-menu = false; root.show-settings = true; key-handler.focus(); }
+        open-config => { root.show-menu = false; root.show-config = true; key-handler.focus(); }
     }
 
     if root.show-settings: SettingsPanel {
@@ -251,6 +253,11 @@ export component AppWindow inherits Window {
             // Settings open: Esc closes, every other shortcut is swallowed.
             if (event.modifiers.control && (event.text == "q" || event.text == "Q")) {
                 root.hide();
+                accept
+            // Ctrl+,: Configuracion, el atajo estandar.
+            } else if (event.modifiers.control && event.text == ",") {
+                root.show-menu = false;
+                root.show-config = true;
                 accept
             // Con el menú abierto, Esc lo cierra y el resto no hace nada.
             } else if (root.show-menu) {

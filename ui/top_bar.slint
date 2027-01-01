@@ -37,8 +37,6 @@ export component TopBar inherits Rectangle {
     callback open-menu();
     // Hand keyboard focus back to the window's shortcut handler.
     callback release-focus();
-    callback open-settings();
-    callback open-config();
     in property <bool> show-library;
     callback toggle-library();
 
@@ -127,39 +125,6 @@ export component TopBar inherits Rectangle {
                 }
             }
 
-            Rectangle {
-                width: set-text.preferred-width;
-                set-text := Text {
-                    x: 0;
-                    width: parent.width;
-                    horizontal-alignment: left;
-                    text: I18n.t.about-title;
-                    color: set-ta.has-hover ? Theme.gold-bright : Theme.text-secondary;
-                    font-size: 13px;
-                    vertical-alignment: center;
-                }
-                set-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-settings(); }
-                }
-            }
-
-            Rectangle {
-                width: cfg-text.preferred-width;
-                cfg-text := Text {
-                    x: 0;
-                    width: parent.width;
-                    horizontal-alignment: left;
-                    text: I18n.t.settings-title;
-                    color: cfg-ta.has-hover ? Theme.gold-bright : Theme.text-secondary;
-                    font-size: 13px;
-                    vertical-alignment: center;
-                }
-                cfg-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-config(); }
-                }
-            }
         }
 
         Rectangle { horizontal-stretch: 1; }

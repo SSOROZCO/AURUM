@@ -42,8 +42,12 @@ component MenuItem inherits Rectangle {
 export component AppMenu inherits Rectangle {
     in property <length> menu-y;
     in property <string> quit-label;
+    in property <string> about-label;
+    in property <string> config-label;
     callback close();
     callback quit();
+    callback open-about();
+    callback open-config();
 
     TouchArea { clicked => { root.close(); } }
 
@@ -61,6 +65,16 @@ export component AppMenu inherits Rectangle {
         entries := VerticalLayout {
             padding: 6px;
             spacing: 2px;
+            MenuItem {
+                label: root.about-label;
+                activated => { root.open-about(); }
+            }
+            MenuItem {
+                label: root.config-label;
+                shortcut: "Ctrl+,";
+                activated => { root.open-config(); }
+            }
+            Rectangle { height: 1px; background: Theme.line-strong; }
             MenuItem {
                 label: root.quit-label;
                 shortcut: "Ctrl+Q";
