@@ -29,12 +29,14 @@ export component WaveformView inherits Rectangle {
 
             Rectangle {
                 y: (root.height - self.height) / 2;
+                border-radius: self.width / 2;
                 height: placeholder.peak-height * placeholder.max-shape[mod(i, 8)];
                 background: bar.colour;
                 opacity: 0.3;
             }
             Rectangle {
                 y: (root.height - self.height) / 2;
+                border-radius: self.width / 2;
                 height: placeholder.peak-height * placeholder.rms-shape[mod(i, 8)];
                 background: bar.colour;
             }

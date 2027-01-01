@@ -99,16 +99,30 @@ fn render_waveform_rgba(
                 (255, 255, 255, 90) // Peak-max: dim
             };
 
-            let y_up = center_y.saturating_sub(1 + dy);
-            if y_up < height {
-                for dx in 0..bar_w {
+            // Punta redondeada: en las ultimas filas las columnas del borde
+            // se apagan, como un semicirculo. Mas AURUM, menos slix.
+            let tip = outer.saturating_sub(dy);
+            for dx in 0..bar_w {
+                let edge = dx == 0 || dx + 1 == bar_w;
+                // Punta redonda en barra fina: el centro tambien se apaga,
+                // asi cierra curva y no como flecha.
+                let cap = match (tip, edge) {
+                    (1, true) => 0.0,
+                    (1, false) => 0.55,
+                    (2, true) => 0.25,
+                    (3, true) => 0.7,
+                    _ => 1.0,
+                };
+                if cap == 0.0 {
+                    continue;
+                }
+                let a = (a as f32 * cap) as u8;
+                let y_up = center_y.saturating_sub(1 + dy);
+                if y_up < height {
                     set_pixel(&mut bytes, width, x_start + dx, y_up, r, g, b, a);
                 }
-            }
-
-            let y_down = center_y + dy;
-            if y_down < height {
-                for dx in 0..bar_w {
+                let y_down = center_y + dy;
+                if y_down < height {
                     set_pixel(&mut bytes, width, x_start + dx, y_down, r, g, b, a);
                 }
             }
