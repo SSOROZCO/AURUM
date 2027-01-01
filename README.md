@@ -14,7 +14,7 @@ Fork of [slix-player](https://github.com/cetra3/slix-player) featuring a re-arch
 
 ## Overview
 
-AURUM plays FLAC, WAV, MP3, M4A (AAC / ALAC), Ogg Vorbis, and DSD (DSF / DFF) through one single engine, and it is our own: BYLGJA. No Rodio, no VLC, no FFmpeg, no external decoders.
+AURUM plays FLAC, WAV, MP3, M4A (AAC / ALAC), Ogg Vorbis, and DSD (DSF / DFF) through one single engine, and it is our own: BYLGJA. No Rodio, no VLC, no FFmpeg, no GStreamer, no external decoders.
 
 ### Key Highlights
 
