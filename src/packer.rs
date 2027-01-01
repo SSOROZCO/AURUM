@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
 // src/packer.rs
 //! Empaquetador: el único punto de conversión de la cadena. Recibe bloques
 //! del decodificador y arma la palabra exacta que pide el dispositivo.

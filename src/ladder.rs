@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
 // src/ladder.rs
 //! La escalera PCM: qué intentar y en qué orden. Función pura, no toca
 //! ningún dispositivo. Un escalón que `Caps` no permite no se genera.

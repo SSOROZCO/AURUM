@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
 // src/resample.rs
 //! BRÚGV por bloques. El filtro y sus coeficientes son el `Core`
 //! de `brugv.rs`; acá solo cambia cómo entra y sale el audio.

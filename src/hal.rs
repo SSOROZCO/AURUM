@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
 // src/hal.rs
 //! Frontera con el dispositivo: tipos de entrada, el rasgo del sink y un sink
 //! falso con guion de fallos. Acá no se abre ALSA.

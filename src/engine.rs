@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
 // src/engine.rs
-//! El motor: recorre la escalera sobre dos sinks y traduce sus reportes a
+//! BYLGJA, el motor de audio de AURUM: recorre la escalera sobre dos sinks y traduce sus reportes a
 //! `Facts`. El sink no opina; el veredicto se recalcula en cada pedido.
 //!
 //! En DSD, `Intent::file_rate` es la tasa PCM de la conversión, y `write`

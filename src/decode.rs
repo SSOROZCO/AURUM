@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
 // src/decode.rs
 //! Decodificación con Symphonia. Entrega bloques en el tipo entero
 //! propio del archivo; solo los códecs con pérdida (y el WAV flotante) salen

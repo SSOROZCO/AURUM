@@ -1,4 +1,7 @@
-// Resampler polifasico racional L/M (Kaiser beta 12.3, ~120 dB).
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
+// BRÚGV: resampler polifasico racional L/M (Kaiser beta 12.3, ~120 dB).
 // Misma receta de tabla que la etapa FIR de CRIBA.
 use std::collections::VecDeque;
 use std::f64::consts::PI;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
 // CRIBA: CIC orden 5 por momentos de byte (diezma a 176.4 kHz)
 //        + FIR polifasico Kaiser beta 11, 192 taps, 40 fases -> 48 kHz
 fn i0(x: f64) -> f64 {
