@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
 // src/profile.rs
 //! Perfil de capacidad por dispositivo, persistido. Un DAC no es otro: el
 //! veredicto por tasa se aprende y se guarda, con override manual.

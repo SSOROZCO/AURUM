@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
 // src/selector.rs
 //! Qué entrada concreta vale y qué muestra el selector. Puro: sin hilos ni
 //! Slint; el hilo de audio publica `Devices` y la pantalla lo traduce.

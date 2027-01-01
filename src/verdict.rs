@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
 // src/verdict.rs
 //! Veredicto de ruta de señal. La regla que ordena todo: la severidad sale
 //! de lo medido, nunca de lo configurado. Sin medición no hay verde.

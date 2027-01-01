@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
 // src/nodes.rs
 //! De un PCM de ALSA a su nodo de PipeWire, por `pw-dump`. Nunca adivina: o
 //! hay un único nodo que dice ser de ese PCM, o no hay nombre.

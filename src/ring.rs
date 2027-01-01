@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
 // src/ring.rs
 //! Anillo de un productor y un consumidor, en cuadros intercalados, entre el
 //! decodificador y el motor. Sin `unsafe` y sin locks: cada muestra vive en un

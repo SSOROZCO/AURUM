@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Orozco Sergio Sebastián — https://github.com/SSOROZCO/AURUM
+// Parte de AURUM. Hecho en Mendoza, Argentina. Mate, los Andes y buen oído.
 // src/probe.rs
 //! Sondeo de capacidades ALSA, solo lectura. Fase 0: no abre ningún
 //! dispositivo, así que no puede robarle la tarjeta a nadie.
