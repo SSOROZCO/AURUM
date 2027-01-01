@@ -4,23 +4,24 @@ A fast, lightweight, high-fidelity music player for Linux built with [Rust](http
 
 *Made in Mendoza, Argentina. Mate, the Andes, and a good ear.*
 
-![AURUM library: 216 albums, one folder each](screenshot.avif)
+![AURUM library: albums in a cover grid, one folder each](screenshot-library.avif)
 
 Fork of [slix-player](https://github.com/cetra3/slix-player) featuring a re-architected audio engine with on-the-fly DSD playback, zero-allocation waveform rendering, and click-free state transitions. Its audio engine is BYLGJA. AURUM runs on Linux only: building it for any other system stops with an error. Verified on Arch Linux and Desert OS on resource-constrained hardware.
 
-![AURUM on Desert OS, with the Mendoza Andes behind it](screenshot-mendoza.avif)
+![AURUM on Desert OS, playing native DSD over the Libertad background](screenshot-desktop.avif)
 
-*AURUM on Desert OS. The wallpaper is the Mendoza Andes, from a family day out.*
+*AURUM on Desert OS. Native DSD, an exclusive DAC, and Libertad, the built-in background, behind the queue.*
 
 ---
 
 ## Overview
 
-AURUM plays FLAC, WAV, MP3, M4A (AAC / ALAC), Ogg Vorbis, and DSD (DSF / DFF) through a single, self-contained Rust audio pipeline — with no VLC, FFmpeg, or external decoders required.
+AURUM plays FLAC, WAV, MP3, M4A (AAC / ALAC), Ogg Vorbis, and DSD (DSF / DFF) through one single engine, and it is our own: BYLGJA. No Rodio, no VLC, no FFmpeg, no external decoders.
 
 ### Key Highlights
 
 - **BYLGJA, one audio engine:** [`Symphonia`](https://github.com/pdeljanov/Symphonia) decodes PCM, BRÚGV (a custom rational polyphase Kaiser resampler; measured 0.000 dB gain, worst spur about -122 dBc) converts rates when the exclusive route needs it, and CRIBA (a custom DSD decimator: 5th-order CIC with byte-moment tables feeding a 192-tap Kaiser polyphase FIR) handles DSD. Every track shows the path it actually took.
+- **Honest Now Playing:** Album and year beneath the title, read from the tag itself, even the ID3 embedded within DSF and DFF files, with messy rip tags tidied on display and your files never modified. Beneath the verdict, the real DAC is named, and whether it is held exclusively. If PipeWire ever passes 100%, AURUM warns you and offers to bring it back to unity.
 - **Streaming DSD-to-PCM:** Real-time decoding for DSD64, DSD128, DSD256, and DSD512 without full-file pre-conversion or disk caching. DSD512 was verified with a real file on a 2012 Mac Mini under load.
 - **Native DSD where the DAC accepts it:** With exclusive mode switched on for the DAC in Settings and the volume at maximum, AURUM plays DSD natively through ALSA when the DAC accepts that rate. Otherwise it converts to PCM with CRIBA and says so on screen.
 - **Shared and exclusive routes:** By default audio goes through PipeWire at the rate of the file, and PipeWire converts it if it has to; this needs the PipeWire ALSA plugin (`pipewire-alsa` on most distributions). Exclusive mode, opt-in per DAC, opens `hw:` directly. Seeking inside a DSD track works like in any other format, and the saved position is restored on startup.
@@ -50,10 +51,10 @@ AURUM plays FLAC, WAV, MP3, M4A (AAC / ALAC), Ogg Vorbis, and DSD (DSF / DFF) th
 
 ### Debian / Ubuntu (`.deb`)
 
-Download the `v1.3.0` release (`aurum_1.3.0_amd64.deb`) from the [Releases page](https://github.com/SSOROZCO/AURUM/releases/tag/v1.3.0):
+Download the `v1.5.0` release (`aurum_1.5.0_amd64.deb`) from the [Releases page](https://github.com/SSOROZCO/AURUM/releases/tag/v1.5.0):
 
 ```bash
-sudo dpkg -i aurum_1.3.0_amd64.deb
+sudo apt install ./aurum_1.5.0_amd64.deb
 aurum
 ```
 
@@ -116,6 +117,7 @@ so trim the list to what your DAC really supports.
 | <kbd>Enter</kbd> *(in search)* | Play first matching result |
 | <kbd>Esc</kbd> *(in search)* | Clear and close search |
 | <kbd>Ctrl</kbd> + <kbd>O</kbd> | Open music folder |
+| <kbd>Ctrl</kbd> + <kbd>,</kbd> | Open Settings |
 | <kbd>Ctrl</kbd> + <kbd>Q</kbd> | Quit application |
 
 ---
