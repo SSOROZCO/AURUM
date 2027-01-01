@@ -151,6 +151,8 @@ pub struct View {
     pub headline: String,
     /// Un motivo por línea, el más grave primero.
     pub detail: String,
+    /// Nodo de PipeWire pasado del 100%: el botón que lo baja a la unidad.
+    pub fix_node: Option<String>,
 }
 
 /// El único borde entre el idioma de la app y el del veredicto.
@@ -191,6 +193,7 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
                 level: RELEASED,
                 headline: i18n::texts(lang).released_kept.to_string(),
                 detail: String::new(),
+                fix_node: None,
             };
         }
         Panel::Busy => {
@@ -198,6 +201,7 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
                 level: AMBER,
                 headline: i18n::texts(lang).dac_busy.to_string(),
                 detail: String::new(),
+                fix_node: None,
             };
         }
         Panel::Stalled => {
@@ -205,6 +209,7 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
                 level: AMBER,
                 headline: Severity::Degraded.label(verdict_lang(lang)).to_string(),
                 detail: i18n::texts(lang).engine_stalled.to_string(),
+                fix_node: None,
             };
         }
         Panel::Failed(failed) => {
@@ -212,6 +217,7 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
                 level: RED,
                 headline: failed.headline(lang),
                 detail: failed.detail(lang),
+                fix_node: None,
             };
         }
         Panel::Report(report) => report,
@@ -227,6 +233,10 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
     // DoP no se ofrece: avisar que falta confirmarlo sería prometer algo que no
     // se puede hacer. El veredicto conserva el motivo.
     findings.retain(|f| f.reason != Reason::DopUnconfirmed);
+    let clipping = findings.iter().any(|f| f.reason == Reason::ServerClipping);
+    if clipping {
+        findings.sort_by_key(|f| f.reason != Reason::ServerClipping);
+    }
     let mut lines: Vec<String> = notice.into_iter().collect();
     lines.extend(findings.iter().map(|f| match &report.device {
         Some(name) if f.reason == Reason::SharedServer && f.detail.is_some() => {
@@ -254,11 +264,22 @@ pub fn view(panel: &Panel, lang: i18n::Lang) -> View {
             Severity::Degraded => AMBER,
             Severity::NotBitPerfect => RED,
         },
-        headline: match path_name(verdict.dsd_path(), lang) {
-            Some(path) => format!("{} · {path}", verdict.headline(lang)),
-            None => verdict.headline(lang).to_string(),
+        headline: if clipping {
+            let what = match lang {
+                verdict::Lang::Es => "RECORTE DIGITAL",
+                verdict::Lang::En => "DIGITAL CLIPPING",
+            };
+            format!("{} · {what}", verdict.headline(lang))
+        } else {
+            match path_name(verdict.dsd_path(), lang) {
+                Some(path) => format!("{} · {path}", verdict.headline(lang)),
+                None => verdict.headline(lang).to_string(),
+            }
         },
         detail: lines.join("\n"),
+        fix_node: clipping
+            .then(|| verdict.server_node().map(str::to_string))
+            .flatten(),
     }
 }
 

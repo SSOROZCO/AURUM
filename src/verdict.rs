@@ -80,11 +80,12 @@ pub enum Reason {
     IntegerViaFloatLossy,
     ReuseFailed,
     VolumeClipped,
+    ServerClipping,
     Float64Narrowed,
 }
 
 impl Reason {
-    pub const ALL: [Reason; 31] = [
+    pub const ALL: [Reason; 32] = [
         Reason::SharedServer,
         Reason::PlugHw,
         Reason::UnknownRate,
@@ -115,6 +116,7 @@ impl Reason {
         Reason::IntegerViaFloatLossy,
         Reason::ReuseFailed,
         Reason::VolumeClipped,
+        Reason::ServerClipping,
         Reason::Float64Narrowed,
     ];
 
@@ -150,6 +152,7 @@ impl Reason {
             Self::IntegerViaFloatLossy => "integer_via_float_lossy",
             Self::ReuseFailed => "reuse_failed",
             Self::VolumeClipped => "volume_clipped",
+            Self::ServerClipping => "server_clipping",
             Self::Float64Narrowed => "float_narrowed",
         }
     }
@@ -171,7 +174,8 @@ impl Reason {
             | Self::DeviceGone
             | Self::PackFailed
             | Self::DeviceOpenFailed
-            | Self::ReuseFailed => Severity::Degraded,
+            | Self::ReuseFailed
+            | Self::ServerClipping => Severity::Degraded,
             Self::UnknownRate
             | Self::Resampled
             | Self::SoftwareVolume
@@ -222,6 +226,7 @@ impl Reason {
             Self::IntegerViaFloatLossy => "entero vía flotante: se pierde precisión",
             Self::ReuseFailed => "no se pudo reutilizar el dispositivo; se reabrió",
             Self::VolumeClipped => "el volumen saturó muestras",
+            Self::ServerClipping => "PipeWire por encima del 100%: la señal se recorta",
             Self::Float64Narrowed => "float de 64 bits convertido a 32: se pierde precisión",
         }
     }
@@ -258,6 +263,7 @@ impl Reason {
             Self::IntegerViaFloatLossy => "integer via float: precision is lost",
             Self::ReuseFailed => "the device could not be reused; it was reopened",
             Self::VolumeClipped => "the volume clipped samples",
+            Self::ServerClipping => "PipeWire above 100%: the signal clips",
             Self::Float64Narrowed => "64-bit float converted to 32-bit: precision is lost",
         }
     }
@@ -372,6 +378,16 @@ impl Finding {
             }
             .to_string();
         }
+        if self.reason == Reason::ServerClipping
+            && let Some(percent) = &self.detail
+        {
+            return match lang {
+                Lang::Es => {
+                    format!("PipeWire en {percent}: por encima del 100% la señal se recorta")
+                }
+                Lang::En => format!("PipeWire at {percent}: above 100% the signal clips"),
+            };
+        }
         match &self.detail {
             Some(detail) if !detail.is_empty() => {
                 format!("{}: {}", self.reason.describe(lang), detail)
@@ -454,6 +470,9 @@ pub struct Facts {
     pub source_through_float: bool,
     /// Nodo del servidor compartido, si se eligió uno. Detalle de `SharedServer`.
     pub server_node: Option<String>,
+    /// Volumen del nodo de PipeWire en la escala del sistema (100 = unidad).
+    /// Solo ruta compartida; `None` si no se pudo medir.
+    pub server_volume_percent: Option<f64>,
     /// Muestras que el volumen por software tuvo que saturar.
     pub clipped_samples: u64,
 }
@@ -490,6 +509,7 @@ impl Default for Facts {
             witness_lost: false,
             source_through_float: false,
             server_node: None,
+            server_volume_percent: None,
             clipped_samples: 0,
         }
     }
@@ -503,9 +523,14 @@ pub struct PathVerdict {
     history: Vec<Finding>,
     /// Camino de un tema DSD en la ruta viva.
     dsd_path: DsdOutput,
+    server_node: Option<String>,
 }
 
 impl PathVerdict {
+    pub fn server_node(&self) -> Option<&str> {
+        self.server_node.as_deref()
+    }
+
     pub fn dsd_path(&self) -> DsdOutput {
         self.dsd_path
     }
@@ -619,6 +644,7 @@ pub fn assess_exhausted(failures: &[Failure]) -> PathVerdict {
         findings,
         history: Vec::new(),
         dsd_path: DsdOutput::None,
+        server_node: None,
     }
 }
 
@@ -677,6 +703,16 @@ pub fn assess(facts: &Facts) -> PathVerdict {
         push(Finding::with_detail(
             Reason::SoftwareVolume,
             format!("{:+.1} dB", facts.software_volume_db),
+        ));
+    }
+    // El servidor amplificando por encima de la unidad recorta antes del DAC.
+    if !facts.exclusive
+        && let Some(percent) = facts.server_volume_percent
+        && percent > 100.5
+    {
+        push(Finding::with_detail(
+            Reason::ServerClipping,
+            format!("{percent:.0}%"),
         ));
     }
     if facts.clipped_samples > 0 {
@@ -776,6 +812,7 @@ pub fn assess(facts: &Facts) -> PathVerdict {
         findings,
         history,
         dsd_path: if facts.dsd_source { facts.dsd_output } else { DsdOutput::None },
+        server_node: facts.server_node.clone(),
     }
 }
 
@@ -1317,9 +1354,27 @@ mod tests {
 
     #[test]
     fn all_reasons_are_listed() {
-        assert_eq!(Reason::ALL.len(), 31);
+        assert_eq!(Reason::ALL.len(), 32);
         let unique: std::collections::HashSet<_> = Reason::ALL.iter().map(|r| r.code()).collect();
         assert_eq!(unique.len(), Reason::ALL.len());
+    }
+
+    #[test]
+    fn server_above_unity_clips_only_when_shared() {
+        let mut f = Facts::default();
+        f.exclusive = false;
+        f.server_volume_percent = Some(150.0);
+        let v = assess(&f);
+        let c = v.findings().iter().find(|x| x.reason == Reason::ServerClipping).unwrap();
+        assert_eq!(c.severity(), Severity::Degraded);
+        assert!(c.render_line(Lang::Es).contains("150%"));
+        f.exclusive = true;
+        assert!(!assess(&f).findings().iter().any(|x| x.reason == Reason::ServerClipping));
+        f.exclusive = false;
+        f.server_volume_percent = Some(100.0);
+        assert!(!assess(&f).findings().iter().any(|x| x.reason == Reason::ServerClipping));
+        f.server_volume_percent = None;
+        assert!(!assess(&f).findings().iter().any(|x| x.reason == Reason::ServerClipping));
     }
 
     // --- Unmeasured según lo confirmado ---

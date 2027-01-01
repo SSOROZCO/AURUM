@@ -124,6 +124,7 @@ pub struct Engine {
     clock: Clock,
     /// Otro tiene `hw:` y no se buscó otra ruta.
     busy: bool,
+    volume_cache: Option<(Instant, String, Option<f64>)>,
 }
 
 /// Rampa del mismo tipo de bloque que va a entregar una fuente así.
@@ -167,6 +168,7 @@ impl Engine {
             failures: Vec::new(),
             clock: Box::new(Instant::now),
             busy: false,
+            volume_cache: None,
         }
     }
 
@@ -343,6 +345,8 @@ impl Engine {
             Some(bits) if dsd => SourceDepth::Integer(bits),
             _ => active.intent.depth,
         };
+        let server_volume_percent =
+            Self::server_volume(&mut self.volume_cache, server_node.as_deref());
         assess(&Facts {
             exclusive,
             // Al servidor lo señala `exclusive`; no es además un plugin.
@@ -372,9 +376,28 @@ impl Engine {
             source_narrowed: active.intent.narrowed,
             failures: self.failures.clone(),
             witness_lost: active.witness.lost,
+            server_volume_percent,
             server_node,
             source_through_float: active.through_float && !dsd,
         })
+    }
+
+    /// Volumen del nodo compartido, medido como mucho cada tres segundos:
+    /// `pw-dump` no es gratis y el veredicto se pide cada segundo.
+    fn server_volume(
+        cache: &mut Option<(Instant, String, Option<f64>)>,
+        node: Option<&str>,
+    ) -> Option<f64> {
+        let node = node?;
+        if let Some((at, name, percent)) = &*cache
+            && name == node
+            && at.elapsed() < Duration::from_secs(3)
+        {
+            return *percent;
+        }
+        let percent = crate::nodes::read_volume_percent(node);
+        *cache = Some((Instant::now(), node.to_string(), percent));
+        percent
     }
 
     pub fn write(&mut self, src: &SourceBlock<'_>) -> Result<Written, SinkError> {

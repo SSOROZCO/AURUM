@@ -84,6 +84,57 @@ pub fn parse_dump(json: &str) -> Result<Vec<SinkNode>, String> {
     Ok(nodes)
 }
 
+/// Volumen de un nodo en la escala del sistema: 100 es la unidad.
+/// PipeWire guarda la ganancia lineal en `channelVolumes` y el porcentaje
+/// que muestra el escritorio es su raíz cúbica: 150% es 3,375 veces, +10,6 dB.
+pub fn sink_volume_percent(json: &str, name: &str) -> Option<f64> {
+    let root: Value = serde_json::from_str(json).ok()?;
+    let node = root.as_array()?.iter().find(|o| {
+        o["type"] == "PipeWire:Interface:Node" && o["info"]["props"]["node.name"] == name
+    })?;
+    let props = node["info"]["params"]["Props"].as_array()?.first()?;
+    let volume = props["volume"].as_f64().unwrap_or(1.0);
+    let gain = props["channelVolumes"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_f64)
+        .fold(0.0_f64, f64::max)
+        * volume;
+    (gain > 0.0).then(|| gain.cbrt() * 100.0)
+}
+
+/// Id numérico de un nodo, para `wpctl`.
+fn sink_id(json: &str, name: &str) -> Option<u32> {
+    let root: Value = serde_json::from_str(json).ok()?;
+    root.as_array()?
+        .iter()
+        .find(|o| {
+            o["type"] == "PipeWire:Interface:Node" && o["info"]["props"]["node.name"] == name
+        })
+        .and_then(|o| number(&o["id"]))
+}
+
+/// Volumen medido del nodo, o `None` si no se pudo saber. Nunca adivina.
+pub fn read_volume_percent(name: &str) -> Option<f64> {
+    sink_volume_percent(&PwDump.dump().ok()?, name)
+}
+
+/// Baja el nodo a la unidad. Solo se llama si el usuario lo pide.
+pub fn bring_to_unity(name: &str) -> bool {
+    let Some(id) = PwDump.dump().ok().and_then(|json| sink_id(&json, name)) else {
+        return false;
+    };
+    output_within(
+        {
+            let mut cmd = Command::new("wpctl");
+            cmd.args(["set-volume", &id.to_string(), "1.0"]);
+            cmd
+        },
+        DUMP_LIMIT,
+    )
+    .is_ok_and(|out| out.status.success())
+}
+
 pub fn resolve(nodes: &[SinkNode], card: u32, device: u32) -> NodeLookup {
     let found: Vec<&SinkNode> = nodes
         .iter()

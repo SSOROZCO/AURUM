@@ -192,6 +192,33 @@ export component NowPlayingView inherits Rectangle {
                     overflow: elide;
                     max-height: 60px;
                 }
+                if NowPlaying.fix-server-volume: HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: #f0d98c;
+                        background: touch.has-hover
+                            ? @linear-gradient(135deg, #f6e27a 0%, #d4af37 55%, #a87f24 100%)
+                            : @linear-gradient(135deg, #e9cf7a 0%, #c39a2e 55%, #8f6b1c 100%);
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            Text {
+                                text: "↓ " + I18n.t.fix-server-volume;
+                                color: #241a04;
+                                font-size: 12px;
+                                font-weight: 700;
+                            }
+                        }
+                        touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { PlayState.fix-server-volume(); }
+                        }
+                    }
+                }
                 if NowPlaying.device-held: Text {
                     text: NowPlaying.stream-only ? I18n.t.stream-held : I18n.t.device-held;
                     color: Theme.text-secondary;

@@ -76,6 +76,8 @@ export global NowPlaying {
     in property <int> verdict-level;
     in property <string> verdict-headline;
     in property <string> verdict-detail;
+    // PipeWire pasado del 100%: se ofrece bajarlo a la unidad.
+    in property <bool> fix-server-volume;
     in property <bool> device-held;
     // Lo que sigue abierto es solo el flujo compartido.
     in property <bool> stream-only;
@@ -90,6 +92,7 @@ export global PlayState {
     in-out property <bool> muted: false;
     callback play-pause();
     callback release-device();
+    callback fix-server-volume();
     callback seek(float);
     callback volume-changed(float);
     // Suena bit-perfect: ni el deslizador ni las teclas mueven el volumen.

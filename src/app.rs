@@ -100,6 +100,8 @@ pub struct App {
     picking_root: Cell<bool>,
     // Último veredicto puesto en pantalla y si decía "dispositivo tomado".
     last_panel: RefCell<(panel::View, Held, bool, bool)>,
+    // Nodo de PipeWire pasado del 100%, si el cartel ofrece bajarlo.
+    fix_node: RefCell<Option<String>>,
     // Lo que muestra el selector: el clic se resuelve contra esta misma lista.
     shown_devices: RefCell<(selector::View, Devices)>,
     // La elección no se pudo guardar: se muestra hasta que se guarde o se
@@ -141,6 +143,7 @@ impl App {
             scan_pending: Cell::new(false),
             picking_root: Cell::new(false),
             last_panel: RefCell::default(),
+            fix_node: RefCell::default(),
             shown_devices: RefCell::default(),
             choice_error: RefCell::default(),
         }))
@@ -558,6 +561,8 @@ impl App {
         np.set_verdict_level(now.0.level);
         np.set_verdict_headline(now.0.headline.as_str().into());
         np.set_verdict_detail(now.0.detail.as_str().into());
+        np.set_fix_server_volume(now.0.fix_node.is_some());
+        *self.fix_node.borrow_mut() = now.0.fix_node.clone();
         np.set_device_held(now.1 != Held::No);
         np.set_stream_only(now.1 == Held::Stream);
         np.set_exclusive_held(now.2);
@@ -701,6 +706,7 @@ impl App {
         self.register_track_selected();
         self.register_play_pause();
         self.register_release_device();
+        self.register_fix_server_volume();
         self.register_volume_changed();
         self.register_seek();
         self.register_next();
@@ -1088,6 +1094,19 @@ impl App {
         self.window()
             .global::<PlayState>()
             .on_release_device(move || app.sink.release_device());
+    }
+
+    fn register_fix_server_volume(self: &Rc<Self>) {
+        let app = self.clone();
+        self.window()
+            .global::<PlayState>()
+            .on_fix_server_volume(move || {
+                let Some(node) = app.fix_node.borrow().clone() else { return };
+                // pw-dump bloquea: fuera del hilo de la interfaz.
+                std::thread::spawn(move || {
+                    crate::nodes::bring_to_unity(&node);
+                });
+            });
     }
 
     fn register_volume_changed(self: &Rc<Self>) {
