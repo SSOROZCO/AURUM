@@ -840,6 +840,7 @@ fn dsd_label(sample_rate: usize) -> &'static str {
         5_644_800 => "DSD128",
         11_289_600 => "DSD256",
         22_579_200 => "DSD512",
+        45_158_400 => "DSD1024",
         _ => "DSD",
     }
 }
@@ -1074,6 +1075,7 @@ mod tests {
         assert_eq!(dsd_label(5_644_800), "DSD128");
         assert_eq!(dsd_label(11_289_600), "DSD256");
         assert_eq!(dsd_label(22_579_200), "DSD512");
+        assert_eq!(dsd_label(45_158_400), "DSD1024");
         assert_eq!(dsd_label(3_072_000), "DSD");
         assert_eq!(dsd_label(48_000), "DSD");
     }
