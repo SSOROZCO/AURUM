@@ -41,7 +41,8 @@ AURUM plays FLAC, WAV, MP3, M4A (AAC / ALAC), Ogg Vorbis, and DSD (DSF / DFF) th
 | **WAV** | 8 / 16 / 24 / 32-bit integer and 32-bit float. 64-bit float is converted to 32-bit and declared on screen. ADPCM, A-law and µ-law are not supported, and the screen says so |
 | **Ogg Vorbis / AAC** | Decoded via Symphonia |
 | **M4A / ALAC** | Decoded natively via Symphonia |
-| **DSF / DFF** | DSD64, DSD128, DSD256, DSD512, stereo, 44.1 kHz family (auto-detected; native output under the conditions above, otherwise real-time decimation by CRIBA to PCM). DST-compressed DFF is not supported; unsupported layouts or rates are rejected with an error rather than decoded incorrectly |
+| **DSF / DFF, native** | Stereo, 44.1 kHz family. Played natively when the DAC declares the rate (DSD64 and beyond); the ceiling is the DAC, not AURUM |
+| **DSF / DFF, CRIBA to PCM** | DSD64 to DSD1024, stereo, 44.1 kHz family. When the DAC cannot accept it natively, CRIBA decimates to PCM in real time, benchmarked at DSD1024 on a 2012 Mac mini. DST-compressed DFF is not supported; unsupported layouts or rates are rejected with an error rather than decoded incorrectly |
 
 ---
 
