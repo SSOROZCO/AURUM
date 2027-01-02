@@ -36,7 +36,7 @@ AURUM plays FLAC, WAV, MP3, M4A (AAC / ALAC), Ogg Vorbis, and DSD (DSF / DFF) th
 
 | Format | Specifications & Notes |
 | :--- | :--- |
-| **FLAC** | 16 / 24-bit, up to 192 kHz |
+| **FLAC** | 16 / 24-bit, up to 384 kHz |
 | **MP3** | All standard bitrates (CBR / VBR). Encoder padding is not trimmed (no gapless) |
 | **WAV** | 8 / 16 / 24 / 32-bit integer and 32-bit float. 64-bit float is converted to 32-bit and declared on screen. ADPCM, A-law and µ-law are not supported, and the screen says so |
 | **Ogg Vorbis / AAC** | Decoded via Symphonia |
